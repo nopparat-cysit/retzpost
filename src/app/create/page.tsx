@@ -2023,6 +2023,21 @@ export default function CreatePostPage() {
     return val.eligible && placements[`${acc.id}_story`];
   });
 
+  const firstPreviewPhoto = images.find((image) => image.previewUrl);
+  const photoPreview = firstPreviewPhoto?.previewUrl ? (
+    <img
+      src={firstPreviewPhoto.previewUrl}
+      alt={firstPreviewPhoto.name}
+      className="absolute inset-0 h-full w-full object-contain"
+    />
+  ) : null;
+  const verticalPhotoPreview = mediaMode === 'PHOTOS' && photoPreview ? (
+    <div className="absolute inset-0 -z-10 bg-black">
+      {photoPreview}
+      <div className="absolute inset-0 bg-gradient-to-b from-black/70 via-transparent to-black/75" />
+    </div>
+  ) : null;
+
   // Safe-Zone Guide Overlay Component for 9:16 Video / Reels / Shorts / TikTok / Story
   const SafeZoneOverlay = () => (
     <div className="absolute inset-0 z-30 pointer-events-none rounded-[20px] overflow-hidden border border-semantic-warning/60 animate-in fade-in duration-150">
@@ -3504,7 +3519,7 @@ export default function CreatePostPage() {
                     {mediaMode === 'PHOTOS' && (
                       images.length > 0 ? (
                         <>
-                          <ImageIcon className="w-8 h-8 text-brand-indigo/40" />
+                          {photoPreview ?? <ImageIcon className="w-8 h-8 text-brand-indigo/40" />}
                           <span className="absolute bottom-2 right-2 px-1.5 py-0.2 rounded-full bg-ink-primary/75 text-white font-mono text-[9px]">
                             1/{images.length}
                           </span>
@@ -3562,7 +3577,8 @@ export default function CreatePostPage() {
 
               {/* IG STORY */}
               {previewTab === 'STORY' && (
-                <div className="w-full max-w-[210px] mx-auto aspect-[9/16] bg-gradient-to-b from-[#2a2d3e] to-[#12131a] rounded-[20px] p-2.5 text-white flex flex-col justify-between shadow-md relative overflow-hidden border border-border-rule">
+                <div className="w-full max-w-[210px] mx-auto aspect-[9/16] bg-gradient-to-b from-[#2a2d3e] to-[#12131a] rounded-[20px] p-2.5 text-white flex flex-col justify-between shadow-md relative isolate overflow-hidden border border-border-rule">
+                  {verticalPhotoPreview}
                   {showSafeZone && <SafeZoneOverlay />}
                   <div>
                     <div className="flex gap-1 mb-1.5">
@@ -3583,14 +3599,16 @@ export default function CreatePostPage() {
                     </div>
                   </div>
 
-                  <div className="my-auto text-center px-2">
-                    <div className="w-10 h-10 mx-auto rounded-full bg-white/10 flex items-center justify-center mb-1.5 backdrop-blur-xs">
-                      {mediaMode === 'VIDEO' ? <Film className="w-5 h-5 text-white/80" /> : <ImageIcon className="w-5 h-5 text-white/80" />}
+                  {!verticalPhotoPreview && (
+                    <div className="my-auto text-center px-2">
+                      <div className="w-10 h-10 mx-auto rounded-full bg-white/10 flex items-center justify-center mb-1.5 backdrop-blur-xs">
+                        {mediaMode === 'VIDEO' ? <Film className="w-5 h-5 text-white/80" /> : <ImageIcon className="w-5 h-5 text-white/80" />}
+                      </div>
+                      <p className="text-[10px] font-medium text-white/90 line-clamp-2">
+                        {workingTitle}
+                      </p>
                     </div>
-                    <p className="text-[10px] font-medium text-white/90 line-clamp-2">
-                      {workingTitle}
-                    </p>
-                  </div>
+                  )}
 
                   <div className="space-y-1.5">
                     {storyLinkUrl ? (
@@ -3719,7 +3737,7 @@ export default function CreatePostPage() {
                     <div className="aspect-[16/9] bg-paper-subtle relative flex items-center justify-center border-y border-border-rule/60">
                       {images.length > 0 ? (
                         <>
-                          <ImageIcon className="w-8 h-8 text-[#1877F2]/40" />
+                          {photoPreview ?? <ImageIcon className="w-8 h-8 text-[#1877F2]/40" />}
                           <span className="absolute bottom-2 right-2 px-1.5 py-0.2 rounded bg-ink-primary/75 text-white font-mono text-[9px]">
                             {images.length} photos
                           </span>
@@ -3796,7 +3814,8 @@ export default function CreatePostPage() {
 
               {/* FB STORY */}
               {previewTab === 'STORY' && (
-                <div className="w-full max-w-[210px] mx-auto aspect-[9/16] bg-gradient-to-b from-[#1877F2] via-[#0d47a1] to-black rounded-[20px] p-2.5 text-white flex flex-col justify-between shadow-md relative overflow-hidden border border-border-rule">
+                <div className="w-full max-w-[210px] mx-auto aspect-[9/16] bg-gradient-to-b from-[#1877F2] via-[#0d47a1] to-black rounded-[20px] p-2.5 text-white flex flex-col justify-between shadow-md relative isolate overflow-hidden border border-border-rule">
+                  {verticalPhotoPreview}
                   {showSafeZone && <SafeZoneOverlay />}
                   <div>
                     <div className="flex gap-1 mb-1.5">
@@ -3817,14 +3836,16 @@ export default function CreatePostPage() {
                     </div>
                   </div>
 
-                  <div className="my-auto text-center px-2">
-                    <div className="w-10 h-10 mx-auto rounded-full bg-white/10 flex items-center justify-center mb-1.5 backdrop-blur-xs">
-                      {mediaMode === 'VIDEO' ? <Film className="w-5 h-5 text-white/80" /> : <ImageIcon className="w-5 h-5 text-white/80" />}
+                  {!verticalPhotoPreview && (
+                    <div className="my-auto text-center px-2">
+                      <div className="w-10 h-10 mx-auto rounded-full bg-white/10 flex items-center justify-center mb-1.5 backdrop-blur-xs">
+                        {mediaMode === 'VIDEO' ? <Film className="w-5 h-5 text-white/80" /> : <ImageIcon className="w-5 h-5 text-white/80" />}
+                      </div>
+                      <p className="text-[10px] font-medium text-white/90 line-clamp-2">
+                        {workingTitle}
+                      </p>
                     </div>
-                    <p className="text-[10px] font-medium text-white/90 line-clamp-2">
-                      {workingTitle}
-                    </p>
-                  </div>
+                  )}
 
                   <div className="space-y-1.5">
                     <div className="h-6 rounded-full border border-white/20 px-2 flex items-center justify-between text-[9px] text-white/40 bg-black/20">
@@ -4088,7 +4109,8 @@ export default function CreatePostPage() {
 
               {/* TIKTOK PHOTO SLIDE */}
               {previewTab === 'FEED' && (
-                <div className="w-full max-w-[210px] mx-auto aspect-[9/16] bg-black rounded-[20px] p-2.5 text-white flex flex-col justify-between shadow-md relative overflow-hidden border border-border-rule">
+                <div className="w-full max-w-[210px] mx-auto aspect-[9/16] bg-black rounded-[20px] p-2.5 text-white flex flex-col justify-between shadow-md relative isolate overflow-hidden border border-border-rule">
+                  {verticalPhotoPreview}
                   {showSafeZone && <SafeZoneOverlay />}
                   <div className="flex items-center justify-between text-[9px]">
                     <span className="font-semibold text-white/90">TikTok Photo Mode</span>
@@ -4097,11 +4119,13 @@ export default function CreatePostPage() {
                     </span>
                   </div>
 
-                  <div className="my-auto text-center p-2 bg-paper-canvas/10 rounded-editorial border border-white/10">
-                    <Camera className="w-6 h-6 text-white/70 mx-auto mb-1" />
-                    <p className="text-[9px] text-white font-medium">{workingTitle}</p>
-                    <p className="text-[7px] text-white/50 font-mono mt-0.5">Swipe to explore photo carousel</p>
-                  </div>
+                  {!verticalPhotoPreview && (
+                    <div className="my-auto text-center p-2 bg-paper-canvas/10 rounded-editorial border border-white/10">
+                      <Camera className="w-6 h-6 text-white/70 mx-auto mb-1" />
+                      <p className="text-[9px] text-white font-medium">{workingTitle}</p>
+                      <p className="text-[7px] text-white/50 font-mono mt-0.5">Swipe to explore photo carousel</p>
+                    </div>
+                  )}
 
                   <div className="flex items-end justify-between">
                     <div className="space-y-1 max-w-[125px]">
@@ -4123,7 +4147,8 @@ export default function CreatePostPage() {
 
               {/* TIKTOK STORY */}
               {previewTab === 'STORY' && (
-                <div className="w-full max-w-[210px] mx-auto aspect-[9/16] bg-gradient-to-b from-[#010101] via-[#161823] to-[#010101] rounded-[20px] p-2.5 text-white flex flex-col justify-between shadow-md relative overflow-hidden border border-border-rule">
+                <div className="w-full max-w-[210px] mx-auto aspect-[9/16] bg-gradient-to-b from-[#010101] via-[#161823] to-[#010101] rounded-[20px] p-2.5 text-white flex flex-col justify-between shadow-md relative isolate overflow-hidden border border-border-rule">
+                  {verticalPhotoPreview}
                   {showSafeZone && <SafeZoneOverlay />}
                   <div>
                     <div className="h-0.5 w-full bg-semantic-info rounded-full mb-1.5"></div>
@@ -4141,11 +4166,13 @@ export default function CreatePostPage() {
                     </div>
                   </div>
 
-                  <div className="my-auto text-center px-2">
-                    <p className="text-[10px] font-medium text-white/90 line-clamp-2">
-                      {workingTitle}
-                    </p>
-                  </div>
+                  {!verticalPhotoPreview && (
+                    <div className="my-auto text-center px-2">
+                      <p className="text-[10px] font-medium text-white/90 line-clamp-2">
+                        {workingTitle}
+                      </p>
+                    </div>
+                  )}
 
                   <div className="h-6 rounded-full border border-white/20 px-2 flex items-center justify-between text-[9px] text-white/40 bg-black/30">
                     <span>Quick reaction...</span>
