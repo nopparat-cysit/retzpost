@@ -2,14 +2,10 @@ import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import crypto from 'crypto';
 import { prisma } from '@/lib/prisma';
+import { jsonWithBigInt } from '@/lib/json-with-bigint';
 import { BatchAggregateStatus, JobStatus } from '@prisma/client';
 
 export const dynamic = 'force-dynamic';
-
-// Ensure BigInt can be safely serialized into JSON
-(BigInt.prototype as unknown as { toJSON: () => number }).toJSON = function () {
-  return Number(this);
-};
 
 const DEFAULT_WORKSPACE_ID = 'dfec755f-256c-4182-813f-a69266c7b6f0';
 
@@ -50,7 +46,7 @@ export async function GET(req: NextRequest) {
       },
     });
 
-    return NextResponse.json({ batches });
+    return jsonWithBigInt({ batches });
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : String(err);
     return NextResponse.json({ error: 'Failed to fetch publish batches', message }, { status: 500 });
@@ -107,7 +103,7 @@ export async function POST(req: NextRequest) {
     });
 
     if (existingBatch) {
-      return NextResponse.json({ batch: existingBatch, idempotentReplay: true }, { status: 200 });
+      return jsonWithBigInt({ batch: existingBatch, idempotentReplay: true });
     }
 
     // 2. Fetch Master Content & Media Asset (primaryAsset is optional)
@@ -281,7 +277,7 @@ export async function POST(req: NextRequest) {
       { maxWait: 15000, timeout: 30000 }
     );
 
-    return NextResponse.json({ batch }, { status: 201 });
+    return jsonWithBigInt({ batch }, { status: 201 });
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : String(err);
     return NextResponse.json({ error: 'Failed to create publish batch', message }, { status: 500 });

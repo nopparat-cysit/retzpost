@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { prisma } from '@/lib/prisma';
+import { jsonWithBigInt } from '@/lib/json-with-bigint';
 
 export const dynamic = 'force-dynamic';
 
@@ -63,7 +64,7 @@ export async function GET(req: NextRequest) {
       orderBy: { updatedAt: 'desc' },
     });
 
-    return NextResponse.json({ contents });
+    return jsonWithBigInt({ contents });
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : String(err);
     return NextResponse.json({ error: 'Failed to fetch contents', message }, { status: 500 });
@@ -97,7 +98,7 @@ export async function POST(req: NextRequest) {
       },
     });
 
-    return NextResponse.json({ content }, { status: 201 });
+    return jsonWithBigInt({ content }, { status: 201 });
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : String(err);
     return NextResponse.json({ error: 'Failed to create draft content', message }, { status: 500 });

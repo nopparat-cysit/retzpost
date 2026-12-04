@@ -1,13 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
+import { jsonWithBigInt } from '@/lib/json-with-bigint';
 import { resolveEmergencyDeleteAction } from '@/modules/publishing/platform-capabilities';
 
 export const dynamic = 'force-dynamic';
-
-// Ensure BigInt can be safely serialized into JSON
-(BigInt.prototype as unknown as { toJSON: () => number }).toJSON = function () {
-  return Number(this);
-};
 
 export async function GET(
   req: NextRequest,
@@ -41,7 +37,7 @@ export async function GET(
       return NextResponse.json({ error: 'Publish batch not found' }, { status: 404 });
     }
 
-    return NextResponse.json({ batch });
+    return jsonWithBigInt({ batch });
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : String(err);
     return NextResponse.json({ error: 'Failed to retrieve batch', message }, { status: 500 });
@@ -222,7 +218,7 @@ export async function POST(
       { maxWait: 15000, timeout: 30000 }
     );
 
-    return NextResponse.json({ batch: updated, success: true });
+    return jsonWithBigInt({ batch: updated, success: true });
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : String(err);
     return NextResponse.json({ error: 'Failed to retry publish batch', message }, { status: 500 });
