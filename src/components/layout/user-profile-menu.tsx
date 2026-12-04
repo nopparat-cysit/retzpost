@@ -58,9 +58,9 @@ export const UserProfileMenu: React.FC<UserProfileMenuProps> = ({
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, [isOpen]);
 
-  const handleSignOut = () => {
-    logoutUser();
+  const handleSignOut = async () => {
     setIsOpen(false);
+    await logoutUser();
     router.push('/');
   };
 

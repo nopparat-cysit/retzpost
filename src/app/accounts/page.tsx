@@ -58,7 +58,7 @@ import {
   loadSampleMockData, 
   subscribeToMockDataChange 
 } from '@/modules/data/mock-data-manager';
-import { getCurrentUser } from '@/modules/auth/auth-service';
+import { getCurrentUser, subscribeToAuthChange } from '@/modules/auth/auth-service';
 import { EditorialEmptyState } from '@/components/ui/editorial-empty-state';
 import { useTranslation } from '@/modules/i18n/i18n-context';
 import { getWorkspaceDisplayName } from '@/modules/workspaces/active-workspace';
@@ -393,11 +393,29 @@ const PLATFORM_CONFIGS: PlatformConfig[] = [
 
 
 
+const WORKSPACE_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 function ConnectedAccountsContent() {
   const { t, locale } = useTranslation();
   const searchParams = useSearchParams();
-  const successMessage = searchParams.get('success');
-  const errorMessage = searchParams.get('error');
+  const metaFacebook = Number(searchParams.get('metaFacebook'));
+  const metaInstagram = Number(searchParams.get('metaInstagram'));
+  const metaConnected = [metaFacebook, metaInstagram].every((count) => Number.isSafeInteger(count) && count >= 0)
+    && (metaFacebook > 0 || metaInstagram > 0);
+  const successMessage = metaConnected
+    ? t('accounts.metaConnected', { facebook: metaFacebook, instagram: metaInstagram })
+    : searchParams.get('success');
+  const metaErrorMessage = new Map([
+    ['configuration', t('accounts.metaSetupRequired')],
+    ['session', t('accounts.metaSignInRequired')],
+    ['workspace', t('accounts.metaWorkspaceRequired')],
+    ['expired', t('accounts.metaConnectionExpired')],
+    ['denied', t('accounts.metaPermissionRequired')],
+    ['noPages', t('accounts.metaPageRequired')],
+    ['noInstagram', t('accounts.metaInstagramRequired')],
+    ['failed', t('accounts.metaConnectionFailed')],
+  ]).get(searchParams.get('metaError') ?? '');
+  const errorMessage = metaErrorMessage || searchParams.get('error');
 
   // Accounts & Workspaces state
   const [isMockCleared, setIsMockCleared] = useState<boolean>(true);
@@ -406,19 +424,27 @@ function ConnectedAccountsContent() {
     isMockDataCleared() ? [] : INITIAL_PROJECTS
   );
   const [selectedWorkspaceId, setSelectedWorkspaceId] = useState<string>('ALL');
+  const [userWorkspaceId, setUserWorkspaceId] = useState('');
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [viewLayout, setViewLayout] = useState<'GRID' | 'LIST'>('GRID');
   const [channelFilterMode, setChannelFilterMode] = useState<'ALL' | 'ACTIVE' | 'BYPASSED'>('ALL');
 
-  const targetWsId =
-    selectedWorkspaceId &&
-    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(selectedWorkspaceId)
-      ? selectedWorkspaceId
-      : 'dfec755f-256c-4182-813f-a69266c7b6f0';
+  useEffect(() => {
+    const syncWorkspace = (user: ReturnType<typeof getCurrentUser>) => {
+      setUserWorkspaceId(user?.activeWorkspaceId ?? '');
+    };
+    syncWorkspace(getCurrentUser());
+    return subscribeToAuthChange(syncWorkspace);
+  }, []);
 
-  const fetchAccounts = async () => {
+  const liveWorkspaceId = WORKSPACE_UUID.test(userWorkspaceId)
+    ? userWorkspaceId
+    : WORKSPACE_UUID.test(selectedWorkspaceId) ? selectedWorkspaceId : null;
+  const targetWsId = liveWorkspaceId ?? 'dfec755f-256c-4182-813f-a69266c7b6f0';
+
+  const fetchAccounts = async (signal?: AbortSignal) => {
     try {
-      const res = await fetch(`/api/connections/accounts?workspaceId=${targetWsId}`);
+      const res = await fetch(`/api/connections/accounts?workspaceId=${targetWsId}`, { signal });
       if (res.ok) {
         const data = await res.json();
         if (Array.isArray(data.accounts)) {
@@ -445,7 +471,7 @@ function ConnectedAccountsContent() {
             lastSynced: 'Just now',
             url:
               acc.platform === 'FACEBOOK'
-                ? `https://facebook.com/${acc.handle.replace('@', '')}`
+                ? `https://facebook.com/${acc.providerAccountId}`
                 : acc.platform === 'INSTAGRAM'
                 ? `https://instagram.com/${acc.handle.replace('@', '')}`
                 : acc.platform === 'YOUTUBE'
@@ -453,16 +479,19 @@ function ConnectedAccountsContent() {
                 : `https://tiktok.com/${acc.handle}`,
             isSimulated: false,
           }));
-          setAccounts(mapped);
+          if (!signal?.aborted) setAccounts(mapped);
         }
       }
     } catch (err) {
-      console.error('Failed to fetch platform accounts:', err);
+      if (!signal?.aborted) console.error('Failed to fetch platform accounts:', err);
     }
   };
 
   useEffect(() => {
-    fetchAccounts();
+    const controller = new AbortController();
+    setAccounts([]);
+    void fetchAccounts(controller.signal);
+    return () => controller.abort();
   }, [targetWsId]);
 
   // Sync mock data clean / demo state
@@ -521,6 +550,7 @@ function ConnectedAccountsContent() {
   // Modal: Connect New Page / Channel (+)
   const [isConnectModalOpen, setIsConnectModalOpen] = useState(false);
   const [connectPlatform, setConnectPlatform] = useState<'FACEBOOK' | 'INSTAGRAM' | 'TIKTOK' | 'YOUTUBE' | 'X' | 'LEMON8'>('FACEBOOK');
+  const connectingMeta = connectPlatform === 'FACEBOOK' || connectPlatform === 'INSTAGRAM';
   const [connectMode, setConnectMode] = useState<'OAUTH' | 'SIMULATION'>('OAUTH');
   const [newPageName, setNewPageName] = useState('');
   const [newPageHandle, setNewPageHandle] = useState('');
@@ -1663,89 +1693,72 @@ function ConnectedAccountsContent() {
                     <ShieldCheck className="w-4 h-4 text-semantic-success" />
                     <span>{locale === 'th' ? `ระบบเชื่อมต่อทางการผ่าน ${connectPlatform} API` : `Official OAuth 2.0 via ${connectPlatform} API`}</span>
                   </div>
-                  <p className="text-xs text-ink-secondary leading-relaxed">
-                    {locale === 'th'
-                      ? `เมื่อกดปุ่มด้านล่าง ระบบจะส่งต่อไปยังหน้าเข้าสู่ระบบทางการของ ${connectPlatform} เพื่อให้คุณเข้าสู่ระบบและอนุญาตสิทธิ์การจัดการโพสต์`
-                      : `Clicking below securely forwards you to ${connectPlatform}'s official authorization gateway to grant publishing permissions.`}
-                  </p>
-                  <ul className="text-[11px] font-mono text-ink-muted list-disc list-inside space-y-0.5">
-                    <li>{locale === 'th' ? `เข้าสู่ระบบบัญชีของคุณบน ${connectPlatform}` : `Log in to your ${connectPlatform} account`}</li>
-                    <li>{locale === 'th' ? 'เลือกเพจ / ช่องที่คุณมีสิทธิ์เป็นแอดมิน' : 'Select pages / channels where you have Admin access'}</li>
-                    <li>{locale === 'th' ? 'ระบบจะดึง Long-Lived Access Token จัดเก็บใน Token Vault อัตโนมัติ' : 'Long-Lived Access Tokens are automatically encrypted in Token Vault'}</li>
-                  </ul>
+                  {connectingMeta ? (
+                    <p className="text-xs text-ink-secondary leading-relaxed">{t('accounts.metaConnectionHelp')}</p>
+                  ) : (
+                    <>
+                      <p className="text-xs text-ink-secondary leading-relaxed">
+                        {locale === 'th'
+                          ? `เมื่อกดปุ่มด้านล่าง ระบบจะส่งต่อไปยังหน้าเข้าสู่ระบบทางการของ ${connectPlatform} เพื่อให้คุณเข้าสู่ระบบและอนุญาตสิทธิ์การจัดการโพสต์`
+                          : `Clicking below securely forwards you to ${connectPlatform}'s official authorization gateway to grant publishing permissions.`}
+                      </p>
+                      <ul className="text-[11px] font-mono text-ink-muted list-disc list-inside space-y-0.5">
+                        <li>{locale === 'th' ? `เข้าสู่ระบบบัญชีของคุณบน ${connectPlatform}` : `Log in to your ${connectPlatform} account`}</li>
+                        <li>{locale === 'th' ? 'เลือกเพจ / ช่องที่คุณมีสิทธิ์เป็นแอดมิน' : 'Select pages / channels where you have Admin access'}</li>
+                        <li>{locale === 'th' ? 'ระบบจะดึง Long-Lived Access Token จัดเก็บใน Token Vault อัตโนมัติ' : 'Long-Lived Access Tokens are automatically encrypted in Token Vault'}</li>
+                      </ul>
+                    </>
+                  )}
                 </div>
 
                 {/* OAuth Trigger Buttons */}
                 <div className="space-y-2">
-                  {(() => {
-                    const resolveTargetWsId = () => {
-                      const currentUser = getCurrentUser();
-                      if (
-                        currentUser?.activeWorkspaceId &&
-                        /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(currentUser.activeWorkspaceId)
-                      ) {
-                        return currentUser.activeWorkspaceId;
-                      }
-                      return selectedWorkspaceId === 'ALL' ? 'ws_main' : selectedWorkspaceId;
-                    };
-                    const targetWsId = resolveTargetWsId();
+                  {connectingMeta && (
+                    <>
+                      <button
+                        type="button"
+                        disabled={!liveWorkspaceId}
+                        onClick={() => {
+                          if (liveWorkspaceId) window.location.href = `/api/connections/meta/start?workspaceId=${liveWorkspaceId}`;
+                        }}
+                        className={`w-full py-2.5 px-4 rounded-editorial text-white font-bold text-xs flex items-center justify-center gap-2 shadow-xs transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${connectPlatform === 'FACEBOOK' ? 'bg-[#1877F2] hover:bg-[#166fe5]' : 'bg-gradient-to-r from-[#833AB4] via-[#FD1D1D] to-[#F77737] hover:opacity-95'}`}
+                      >
+                        {connectPlatform === 'FACEBOOK' ? <FacebookLogo size={18} /> : <InstagramLogo size={18} />}
+                        <span>{t('accounts.metaContinue')}</span>
+                      </button>
+                      {!liveWorkspaceId && <p className="text-xs text-ink-secondary">{t('accounts.metaWorkspaceRequired')}</p>}
+                    </>
+                  )}
 
-                    return (
-                      <>
-                        {connectPlatform === 'FACEBOOK' && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              window.location.href = `/api/connections/meta/start?workspaceId=${targetWsId}`;
-                            }}
-                            className="w-full py-2.5 px-4 rounded-editorial bg-[#1877F2] hover:bg-[#166fe5] text-white font-bold text-xs flex items-center justify-center gap-2 shadow-xs transition-colors cursor-pointer"
-                          >
-                            <FacebookLogo size={18} />
-                            <span>{locale === 'th' ? 'เข้าสู่ระบบด้วย Facebook (Log in with Facebook)' : 'Log in with Facebook'}</span>
-                          </button>
-                        )}
+                  {connectPlatform === 'TIKTOK' && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const workspaceId = liveWorkspaceId ?? (selectedWorkspaceId === 'ALL' ? 'ws_main' : selectedWorkspaceId);
+                        window.location.href = `/api/connections/tiktok/start?workspaceId=${workspaceId}`;
+                      }}
+                      className="w-full py-2.5 px-4 rounded-editorial bg-black hover:bg-neutral-800 text-white font-bold text-xs flex items-center justify-center gap-2 shadow-xs transition-colors cursor-pointer"
+                    >
+                      <TikTokLogo size={18} />
+                      <span>{locale === 'th' ? 'เข้าสู่ระบบด้วย TikTok for Business' : 'Log in with TikTok for Business'}</span>
+                    </button>
+                  )}
 
-                        {connectPlatform === 'INSTAGRAM' && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              window.location.href = `/api/connections/meta/start?workspaceId=${targetWsId}`;
-                            }}
-                            className="w-full py-2.5 px-4 rounded-editorial bg-gradient-to-r from-[#833AB4] via-[#FD1D1D] to-[#F77737] hover:opacity-95 text-white font-bold text-xs flex items-center justify-center gap-2 shadow-xs transition-opacity cursor-pointer"
-                          >
-                            <InstagramLogo size={18} />
-                            <span>{locale === 'th' ? 'เข้าสู่ระบบ Instagram ผ่าน Meta Business' : 'Log in to Instagram via Meta Business'}</span>
-                          </button>
-                        )}
-
-                        {connectPlatform === 'YOUTUBE' && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              window.location.href = `/api/connections/youtube/start?workspaceId=${targetWsId}`;
-                            }}
-                            className="w-full py-2.5 px-4 rounded-editorial bg-[#FF0000] hover:bg-[#e60000] text-white font-bold text-xs flex items-center justify-center gap-2 shadow-xs transition-colors cursor-pointer"
-                          >
-                            <YouTubeLogo size={18} />
-                            <span>{locale === 'th' ? 'เข้าสู่ระบบด้วย Google / YouTube Account' : 'Log in with Google / YouTube Account'}</span>
-                          </button>
-                        )}
-
-                        {connectPlatform === 'TIKTOK' && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              window.location.href = `/api/connections/tiktok/start?workspaceId=${targetWsId}`;
-                            }}
-                            className="w-full py-2.5 px-4 rounded-editorial bg-black hover:bg-neutral-800 text-white font-bold text-xs flex items-center justify-center gap-2 shadow-xs transition-colors cursor-pointer"
-                          >
-                            <TikTokLogo size={18} />
-                            <span>{locale === 'th' ? 'เข้าสู่ระบบด้วย TikTok for Business' : 'Log in with TikTok for Business'}</span>
-                          </button>
-                        )}
-                      </>
-                    );
-                  })()}
+                  {connectPlatform === 'YOUTUBE' && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const workspaceId = liveWorkspaceId ?? (selectedWorkspaceId === 'ALL' ? 'ws_main' : selectedWorkspaceId);
+                          window.location.href = `/api/connections/youtube/start?workspaceId=${workspaceId}`;
+                        }}
+                        className="w-full py-2.5 px-4 rounded-editorial bg-[#FF0000] hover:bg-[#e60000] text-white font-bold text-xs flex items-center justify-center gap-2 shadow-xs transition-colors cursor-pointer"
+                      >
+                        <YouTubeLogo size={18} />
+                        <span>{locale === 'th' ? 'เข้าสู่ระบบด้วย Google / YouTube Account' : 'Log in with Google / YouTube Account'}</span>
+                      </button>
+                    </>
+                  )}
 
                   {(connectPlatform === 'X' || connectPlatform === 'LEMON8') && (
                     <div className="p-3 bg-amber-500/10 border border-amber-500/20 rounded-editorial text-xs text-amber-800 dark:text-amber-200">

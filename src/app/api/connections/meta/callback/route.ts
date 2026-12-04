@@ -1,203 +1,146 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { TokenVaultService } from '@/modules/security/token-vault';
-import { metaOAuth } from '@/providers/meta/oauth';
+import { canConnectMetaAccount, getMetaConnectionUser, metaConnectionState } from '@/providers/meta/connection-session';
+import {
+  META_CALLBACK_PATH,
+  META_FACEBOOK_SCOPES,
+  META_INSTAGRAM_SCOPES,
+  META_STATE_COOKIE,
+  MetaApiError,
+  metaOAuth,
+} from '@/providers/meta/oauth';
 
 export const dynamic = 'force-dynamic';
 
+interface MetaChannel {
+  platform: 'FACEBOOK' | 'INSTAGRAM';
+  id: string;
+  handle: string;
+  displayName: string;
+  avatarUrl?: string | null;
+  accessToken: string;
+}
+
 export async function GET(req: NextRequest) {
-  const { searchParams } = new URL(req.url);
-  const code = searchParams.get('code');
-  const state = searchParams.get('state');
-  const oauthError = searchParams.get('error') || searchParams.get('error_description');
+  const params = req.nextUrl.searchParams;
+  const redirect = new URL('/accounts', req.url);
 
-  const redirectBase = new URL('/accounts', req.url);
-
-  if (oauthError) {
-    redirectBase.searchParams.set('error', `Meta OAuth rejected: ${oauthError}`);
-    return NextResponse.redirect(redirectBase);
+  function finish(reason?: string) {
+    if (reason) redirect.searchParams.set('metaError', reason);
+    const response = NextResponse.redirect(redirect);
+    response.headers.set('Cache-Control', 'no-store');
+    response.cookies.set(META_STATE_COOKIE, '', { path: META_CALLBACK_PATH, maxAge: 0 });
+    return response;
   }
 
-  if (!code || !state) {
-    redirectBase.searchParams.set('error', 'Missing code or state from Meta callback');
-    return NextResponse.redirect(redirectBase);
+  let parsedState;
+  try {
+    parsedState = metaConnectionState.safeParse(JSON.parse(req.cookies.get(META_STATE_COOKIE)?.value ?? 'null'));
+  } catch {
+    return finish('expired');
   }
+  if (!parsedState.success || params.get('state') !== parsedState.data.nonce) {
+    redirect.searchParams.set('metaError', 'expired');
+    return NextResponse.redirect(redirect);
+  }
+  const { workspaceId, userId } = parsedState.data;
+  const code = params.get('code');
+
+  const oauthError = params.get('error');
+  if (oauthError) return finish(oauthError === 'access_denied' ? 'denied' : 'failed');
+  if (!code) return finish('expired');
+  if (!metaOAuth.isConfigured || !process.env.ENCRYPTION_KEYS_JSON) return finish('configuration');
 
   try {
-    const [workspaceId] = state.split(':');
+    if (await getMetaConnectionUser(req) !== userId) return finish('session');
+    if (!await canConnectMetaAccount({ workspaceId, userId })) return finish('workspace');
 
-    // 1. Exchange code for 60-day long-lived User Access Token
-    const { accessToken: userLongLivedToken, expiresIn } = await metaOAuth.exchangeCode(code);
+    const { accessToken, expiresIn } = await metaOAuth.exchangeCode(code);
+    const scopes = await metaOAuth.getGrantedScopes(accessToken);
+    const facebookGranted = META_FACEBOOK_SCOPES.every((scope) => scopes.has(scope));
+    const instagramGranted = META_INSTAGRAM_SCOPES.every((scope) => scopes.has(scope));
+    if (!facebookGranted && !instagramGranted) return finish('denied');
 
-    // 2. Discover Facebook Pages & connected Instagram Business accounts
-    const pages = await metaOAuth.getManagedPagesAndInstagram(userLongLivedToken);
+    const pages = await metaOAuth.getManagedPagesAndInstagram(accessToken, instagramGranted);
+    if (pages.length === 0) return finish('noPages');
 
-    if (pages.length === 0) {
-      redirectBase.searchParams.set('error', 'No managed Facebook Pages found on this account.');
-      return NextResponse.redirect(redirectBase);
+    const channels = new Map<string, MetaChannel>();
+    for (const page of pages) {
+      if (facebookGranted) {
+        channels.set(`FACEBOOK:${page.id}`, {
+          platform: 'FACEBOOK',
+          id: page.id,
+          handle: page.name,
+          displayName: page.name,
+          accessToken: page.access_token,
+        });
+      }
+      const instagram = page.instagram_business_account;
+      if (instagramGranted && instagram) {
+        channels.set(`INSTAGRAM:${instagram.id}`, {
+          platform: 'INSTAGRAM',
+          id: instagram.id,
+          handle: `@${instagram.username}`,
+          displayName: instagram.name || instagram.username,
+          avatarUrl: instagram.profile_picture_url,
+          accessToken: page.access_token,
+        });
+      }
     }
+    if (channels.size === 0) return finish('noInstagram');
+    const connectedChannels = Array.from(channels.values());
 
     const vault = new TokenVaultService();
-    const expiresAt = new Date(Date.now() + expiresIn * 1000);
-
-    // 3. Atomically upsert connections and platform accounts
+    const connectedAt = new Date();
+    const expiresAt = expiresIn ? new Date(connectedAt.getTime() + expiresIn * 1000) : null;
     await prisma.$transaction(async (tx) => {
-      const workspace = await tx.workspace.upsert({
-        where: { id: workspaceId },
-        update: {},
-        create: {
-          id: workspaceId,
-          name: 'Main Studio',
-          slug: 'main-studio',
-        },
-      });
-
-      for (const page of pages) {
-        // Facebook Page Connection & Account
-        const fbEncrypted = vault.encrypt(page.accessToken);
-        const fbConnection = await tx.socialConnection.upsert({
-          where: {
-            workspaceId_platform_providerUserId: {
-              workspaceId: workspace.id,
-              platform: 'FACEBOOK',
-              providerUserId: page.id,
-            },
-          },
-          update: {
-            encryptedAccessToken: fbEncrypted.ciphertext,
-            keyVersion: fbEncrypted.keyVersion,
-            accessTokenExpiresAt: expiresAt,
-            status: 'ACTIVE',
-            lastError: null,
-          },
-          create: {
-            workspaceId: workspace.id,
-            platform: 'FACEBOOK',
-            providerUserId: page.id,
-            encryptedAccessToken: fbEncrypted.ciphertext,
-            keyVersion: fbEncrypted.keyVersion,
-            accessTokenExpiresAt: expiresAt,
-            status: 'ACTIVE',
-          },
+      for (const channel of connectedChannels) {
+        const { id, platform, handle, displayName, avatarUrl } = channel;
+        const encrypted = vault.encrypt(channel.accessToken);
+        const connectionData = {
+          encryptedAccessToken: encrypted.ciphertext,
+          keyVersion: encrypted.keyVersion,
+          accessTokenExpiresAt: expiresAt,
+          grantedScopes: [...(platform === 'FACEBOOK' ? META_FACEBOOK_SCOPES : META_INSTAGRAM_SCOPES)],
+          status: 'ACTIVE' as const,
+          lastError: null,
+        };
+        const connection = await tx.socialConnection.upsert({
+          where: { workspaceId_platform_providerUserId: { workspaceId, platform, providerUserId: id } },
+          create: { ...connectionData, workspaceId, platform, providerUserId: id },
+          update: connectionData,
         });
-
+        const accountData = {
+          connectionId: connection.id,
+          handle,
+          displayName,
+          avatarUrl: avatarUrl ?? null,
+          isActive: true,
+          capabilitiesCache: platform === 'FACEBOOK'
+            ? { canPostFeedPhotos: true, canPostFeedAlbums: true, canPostFeedStatus: true, canPostStories: true }
+            : { canPostSinglePhoto: true, canPostCarousels: true, canPostStories: true, canPostReels: true },
+          capabilitiesFetchedAt: connectedAt,
+        };
         await tx.platformAccount.upsert({
-          where: {
-            workspaceId_platform_providerAccountId: {
-              workspaceId: workspace.id,
-              platform: 'FACEBOOK',
-              providerAccountId: page.id,
-            },
-          },
-          update: {
-            connectionId: fbConnection.id,
-            handle: page.name,
-            displayName: `FB: ${page.name}`,
-            isActive: true,
-            capabilitiesCache: {
-              canPostFeedPhotos: true,
-              canPostFeedAlbums: true,
-              canPostFeedStatus: true,
-              canPostStories: true,
-            },
-            capabilitiesFetchedAt: new Date(),
-          },
-          create: {
-            workspaceId: workspace.id,
-            connectionId: fbConnection.id,
-            platform: 'FACEBOOK',
-            providerAccountId: page.id,
-            handle: page.name,
-            displayName: `FB: ${page.name}`,
-            isActive: true,
-            capabilitiesCache: {
-              canPostFeedPhotos: true,
-              canPostFeedAlbums: true,
-              canPostFeedStatus: true,
-              canPostStories: true,
-            },
-            capabilitiesFetchedAt: new Date(),
-          },
+          where: { workspaceId_platform_providerAccountId: { workspaceId, platform, providerAccountId: id } },
+          create: { ...accountData, workspaceId, platform, providerAccountId: id },
+          update: accountData,
         });
-
-        // Connected Instagram Professional Account (if linked to the Facebook Page)
-        if (page.instagramAccount) {
-          const ig = page.instagramAccount;
-          const igConnection = await tx.socialConnection.upsert({
-            where: {
-              workspaceId_platform_providerUserId: {
-                workspaceId: workspace.id,
-                platform: 'INSTAGRAM',
-                providerUserId: ig.id,
-              },
-            },
-            update: {
-              encryptedAccessToken: fbEncrypted.ciphertext, // Uses page access token to publish to linked IG
-              keyVersion: fbEncrypted.keyVersion,
-              accessTokenExpiresAt: expiresAt,
-              status: 'ACTIVE',
-              lastError: null,
-            },
-            create: {
-              workspaceId: workspace.id,
-              platform: 'INSTAGRAM',
-              providerUserId: ig.id,
-              encryptedAccessToken: fbEncrypted.ciphertext,
-              keyVersion: fbEncrypted.keyVersion,
-              accessTokenExpiresAt: expiresAt,
-              status: 'ACTIVE',
-            },
-          });
-
-          await tx.platformAccount.upsert({
-            where: {
-              workspaceId_platform_providerAccountId: {
-                workspaceId: workspace.id,
-                platform: 'INSTAGRAM',
-                providerAccountId: ig.id,
-              },
-            },
-            update: {
-              connectionId: igConnection.id,
-              handle: `@${ig.username}`,
-              displayName: `IG: ${ig.username}`,
-              avatarUrl: ig.avatarUrl,
-              isActive: true,
-              capabilitiesCache: {
-                canPostSinglePhoto: true,
-                canPostCarousels: true,
-                canPostStories: true,
-                canPostReels: true,
-              },
-              capabilitiesFetchedAt: new Date(),
-            },
-            create: {
-              workspaceId: workspace.id,
-              connectionId: igConnection.id,
-              platform: 'INSTAGRAM',
-              providerAccountId: ig.id,
-              handle: `@${ig.username}`,
-              displayName: `IG: ${ig.username}`,
-              avatarUrl: ig.avatarUrl,
-              isActive: true,
-              capabilitiesCache: {
-                canPostSinglePhoto: true,
-                canPostCarousels: true,
-                canPostStories: true,
-                canPostReels: true,
-              },
-              capabilitiesFetchedAt: new Date(),
-            },
-          });
-        }
       }
     });
 
-    redirectBase.searchParams.set('success', `Connected Facebook Pages and Instagram Accounts successfully`);
-    return NextResponse.redirect(redirectBase);
-  } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : String(err);
-    redirectBase.searchParams.set('error', `Meta connection error: ${message}`);
-    return NextResponse.redirect(redirectBase);
+    const facebookCount = connectedChannels.filter(({ platform }) => platform === 'FACEBOOK').length;
+    const instagramCount = channels.size - facebookCount;
+    redirect.searchParams.set('metaFacebook', String(facebookCount));
+    redirect.searchParams.set('metaInstagram', String(instagramCount));
+    if (!facebookGranted || !instagramGranted) return finish('denied');
+    return finish(instagramCount === 0 ? 'noInstagram' : undefined);
+  } catch (err) {
+    console.error('[Meta OAuth] Connection failed', {
+      errorType: err instanceof Error ? err.name : typeof err,
+      status: err instanceof MetaApiError ? err.status : undefined,
+    });
+    return finish('failed');
   }
 }

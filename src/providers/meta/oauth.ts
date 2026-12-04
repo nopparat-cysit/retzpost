@@ -1,107 +1,129 @@
-export const META_OAUTH_SCOPES = [
-  'pages_show_list',
-  'pages_read_engagement',
-  'pages_manage_posts',
-  'instagram_basic',
-  'instagram_content_publish',
-] as const;
+import { createHmac } from 'node:crypto';
+import { z } from 'zod';
 
-export interface MetaPageAccount {
-  id: string; // Facebook Page ID
-  name: string;
-  accessToken: string; // Page-specific Access Token
-  instagramAccount?: {
-    id: string; // Instagram Business Account ID
-    username: string;
-    name?: string;
-    avatarUrl?: string;
-  };
+export const META_CALLBACK_PATH = '/api/connections/meta/callback';
+export const META_STATE_COOKIE = 'retzpost_meta_oauth';
+export const META_PAGE_SCOPES = ['pages_show_list', 'pages_read_engagement'] as const;
+export const META_FACEBOOK_SCOPES = [...META_PAGE_SCOPES, 'pages_manage_posts'] as const;
+export const META_INSTAGRAM_SCOPES = [...META_PAGE_SCOPES, 'instagram_basic', 'instagram_content_publish'] as const;
+export const META_OAUTH_SCOPES = Array.from(new Set([...META_FACEBOOK_SCOPES, ...META_INSTAGRAM_SCOPES]));
+
+const graphVersion = 'v25.0';
+const graphBase = `https://graph.facebook.com/${graphVersion}`;
+const accountSchema = z.object({
+  id: z.string().regex(/^\d+$/),
+  name: z.string(),
+  access_token: z.string().min(1),
+  instagram_business_account: z.object({
+    id: z.string().regex(/^\d+$/),
+    username: z.string().min(1),
+    name: z.string().nullish(),
+    profile_picture_url: z.string().url().nullish(),
+  }).nullish(),
+});
+const accountsResponse = z.object({
+  data: z.array(accountSchema),
+  paging: z.object({
+    next: z.string().optional(),
+    cursors: z.object({ after: z.string().min(1).optional() }).optional(),
+  }).optional(),
+});
+const permissionsResponse = z.object({
+  data: z.array(z.object({ permission: z.string(), status: z.string() })),
+});
+const tokenResponse = z.object({
+  access_token: z.string().min(1),
+  expires_in: z.number().positive().optional(),
+});
+
+type MetaPageAccount = z.infer<typeof accountSchema>;
+
+export class MetaApiError extends Error {
+  constructor(public readonly status: number) {
+    super('Meta Graph API request failed');
+  }
 }
 
 export class MetaOAuthHelper {
-  private appId: string;
-  private appSecret: string;
-  private redirectUri: string;
+  private readonly appId = process.env.META_APP_ID?.trim() ?? '';
+  private readonly appSecret = process.env.META_APP_SECRET?.trim() ?? '';
+  private readonly redirectUri = process.env.META_REDIRECT_URI?.trim()
+    || `${(process.env.NEXT_PUBLIC_APP_URL || 'http://localhost:3000').replace(/\/+$/, '')}${META_CALLBACK_PATH}`;
 
-  constructor() {
-    this.appId = process.env.META_APP_ID || '';
-    this.appSecret = process.env.META_APP_SECRET || '';
-    this.redirectUri = process.env.META_REDIRECT_URI || 'http://localhost:3000/api/connections/meta/callback';
+  public get isConfigured(): boolean {
+    return Boolean(this.appId && this.appSecret);
   }
 
-  public generateAuthUrl(state: string): string {
-    const params = new URLSearchParams({
+  public generateAuthUrl(state: string): URL {
+    const url = new URL(`https://www.facebook.com/${graphVersion}/dialog/oauth`);
+    url.search = new URLSearchParams({
       client_id: this.appId,
       redirect_uri: this.redirectUri,
       state,
       scope: META_OAUTH_SCOPES.join(','),
+      auth_type: 'rerequest',
       response_type: 'code',
+    }).toString();
+    return url;
+  }
+
+  public async exchangeCode(code: string) {
+    const url = new URL(`${graphBase}/oauth/access_token`);
+    url.search = new URLSearchParams({
+      client_id: this.appId,
+      client_secret: this.appSecret,
+      redirect_uri: this.redirectUri,
+      code,
+    }).toString();
+    const shortLived = tokenResponse.parse(await this.request(url));
+
+    url.search = new URLSearchParams({
+      grant_type: 'fb_exchange_token',
+      client_id: this.appId,
+      client_secret: this.appSecret,
+      fb_exchange_token: shortLived.access_token,
+    }).toString();
+    const token = tokenResponse.parse(await this.request(url));
+    return { accessToken: token.access_token, expiresIn: token.expires_in };
+  }
+
+  public async getGrantedScopes(accessToken: string): Promise<Set<string>> {
+    const url = new URL(`${graphBase}/me/permissions?limit=100`);
+    const result = permissionsResponse.parse(await this.request(url, accessToken));
+    return new Set(result.data.filter(({ status }) => status === 'granted').map(({ permission }) => permission));
+  }
+
+  public async getManagedPagesAndInstagram(accessToken: string, includeInstagram: boolean): Promise<MetaPageAccount[]> {
+    const url = new URL(`${graphBase}/me/accounts`);
+    url.searchParams.set('fields', includeInstagram
+      ? 'id,name,access_token,instagram_business_account{id,username,name,profile_picture_url}'
+      : 'id,name,access_token');
+    const pages = new Map<string, MetaPageAccount>();
+    const cursors = new Set<string>();
+
+    for (;;) {
+      const result = accountsResponse.parse(await this.request(url, accessToken));
+      for (const page of result.data) pages.set(page.id, page);
+      if (!result.paging?.next) return Array.from(pages.values());
+
+      const cursor = result.paging.cursors?.after;
+      if (!cursor || cursors.has(cursor)) throw new Error('Invalid Meta accounts pagination');
+      cursors.add(cursor);
+      url.searchParams.set('after', cursor);
+    }
+  }
+
+  private async request(url: URL, accessToken?: string): Promise<unknown> {
+    if (accessToken) {
+      url.searchParams.set('appsecret_proof', createHmac('sha256', this.appSecret).update(accessToken).digest('hex'));
+    }
+    const response = await fetch(url, {
+      cache: 'no-store',
+      redirect: 'error',
+      headers: accessToken ? { Authorization: `Bearer ${accessToken}` } : undefined,
     });
-
-    return `https://www.facebook.com/v20.0/dialog/oauth?${params.toString()}`;
-  }
-
-  public async exchangeCode(code: string): Promise<{ accessToken: string; expiresIn: number }> {
-    const url = `https://graph.facebook.com/v20.0/oauth/access_token?client_id=${this.appId}&redirect_uri=${encodeURIComponent(
-      this.redirectUri
-    )}&client_secret=${this.appSecret}&code=${code}`;
-
-    const res = await fetch(url);
-    const data = await res.json();
-
-    if (data.error) {
-      throw new Error(`Meta token exchange failed: ${data.error.message}`);
-    }
-
-    // Exchange short-lived token for 60-day long-lived token
-    return this.exchangeForLongLivedToken(data.access_token);
-  }
-
-  public async exchangeForLongLivedToken(
-    shortLivedToken: string
-  ): Promise<{ accessToken: string; expiresIn: number }> {
-    const url = `https://graph.facebook.com/v20.0/oauth/access_token?grant_type=fb_exchange_token&client_id=${this.appId}&client_secret=${this.appSecret}&fb_exchange_token=${shortLivedToken}`;
-
-    const res = await fetch(url);
-    const data = await res.json();
-
-    if (data.error) {
-      throw new Error(`Failed to exchange Meta long-lived token: ${data.error.message}`);
-    }
-
-    return {
-      accessToken: data.access_token,
-      expiresIn: data.expires_in || 5184000, // 60 days in seconds
-    };
-  }
-
-  /**
-   * Retrieves Facebook Pages and connected Instagram Business Accounts managed by the user.
-   */
-  public async getManagedPagesAndInstagram(userAccessToken: string): Promise<MetaPageAccount[]> {
-    const url = `https://graph.facebook.com/v20.0/me/accounts?fields=id,name,access_token,instagram_business_account{id,username,name,profile_picture_url}&access_token=${userAccessToken}`;
-
-    const res = await fetch(url);
-    const data = await res.json();
-
-    if (data.error) {
-      throw new Error(`Failed to fetch Meta accounts: ${data.error.message}`);
-    }
-
-    const items = data.data || [];
-    return items.map((p: any) => ({
-      id: p.id,
-      name: p.name,
-      accessToken: p.access_token,
-      instagramAccount: p.instagram_business_account
-        ? {
-            id: p.instagram_business_account.id,
-            username: p.instagram_business_account.username,
-            name: p.instagram_business_account.name,
-            avatarUrl: p.instagram_business_account.profile_picture_url,
-          }
-        : undefined,
-    }));
+    if (!response.ok) throw new MetaApiError(response.status);
+    return response.json();
   }
 }
 

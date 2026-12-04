@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { encode } from 'next-auth/jwt';
 import { prisma } from '@/lib/prisma';
-import { verifyPassword, hashPassword, BUILTIN_USERS } from '@/modules/auth/auth-options';
+import { verifyPassword, BUILTIN_USERS } from '@/modules/auth/auth-options';
 
 export const dynamic = 'force-dynamic';
 
@@ -89,19 +90,31 @@ export async function POST(req: NextRequest) {
         user: authUser,
       });
 
-      // Set cookie for session persistence
-      res.cookies.set('retzpost_session', JSON.stringify({
-        id: authUser.id,
-        email: authUser.email,
-        role: authUser.role,
-        workspaceId: authUser.activeWorkspaceId,
-      }), {
-        httpOnly: false,
-        secure: process.env.NODE_ENV === 'production',
-        sameSite: 'lax',
-        path: '/',
-        maxAge: 30 * 24 * 60 * 60,
-      });
+      const secret = process.env.NEXTAUTH_SECRET;
+      if (secret) {
+        const maxAge = 30 * 24 * 60 * 60;
+        const secure = process.env.NEXTAUTH_URL?.startsWith('https://') ?? Boolean(process.env.VERCEL);
+        const cookieName = secure ? '__Secure-next-auth.session-token' : 'next-auth.session-token';
+        const session = await encode({
+          secret,
+          maxAge,
+          token: {
+            sub: dbUser.id,
+            id: dbUser.id,
+            email: dbUser.email,
+            name: authUser.name,
+            systemRole: dbUser.systemRole,
+            status: dbUser.status,
+            workspaceId: ws?.id,
+            planTier: ws?.planTier,
+            tokenBalance: ws?.tokenBalance,
+          },
+        });
+        for (const cookie of req.cookies.getAll()) {
+          if (cookie.name.startsWith(`${cookieName}.`)) res.cookies.delete(cookie.name);
+        }
+        res.cookies.set(cookieName, session, { httpOnly: true, secure, sameSite: 'lax', path: '/', maxAge });
+      }
 
       return res;
     }

@@ -1,21 +1,42 @@
+import { randomBytes } from 'node:crypto';
 import { NextRequest, NextResponse } from 'next/server';
-import crypto from 'crypto';
-import { metaOAuth } from '@/providers/meta/oauth';
+import { canConnectMetaAccount, getMetaConnectionUser, workspaceIdSchema } from '@/providers/meta/connection-session';
+import { META_CALLBACK_PATH, META_STATE_COOKIE, metaOAuth } from '@/providers/meta/oauth';
 
 export const dynamic = 'force-dynamic';
 
 export async function GET(req: NextRequest) {
+  function fail(reason: string) {
+    const redirect = new URL('/accounts', req.url);
+    redirect.searchParams.set('metaError', reason);
+    return NextResponse.redirect(redirect);
+  }
+
+  if (!metaOAuth.isConfigured || !process.env.NEXTAUTH_SECRET || !process.env.ENCRYPTION_KEYS_JSON) {
+    return fail('configuration');
+  }
+
+  const workspaceId = workspaceIdSchema.safeParse(req.nextUrl.searchParams.get('workspaceId'));
+  if (!workspaceId.success) return fail('workspace');
+
   try {
-    const { searchParams } = new URL(req.url);
-    const workspaceId = searchParams.get('workspaceId') || '00000000-0000-0000-0000-000000000000';
+    const userId = await getMetaConnectionUser(req);
+    if (!userId) return fail('session');
+    if (!await canConnectMetaAccount({ workspaceId: workspaceId.data, userId })) return fail('workspace');
 
-    const nonce = crypto.randomBytes(16).toString('hex');
-    const state = `${workspaceId}:${nonce}`;
-
-    const authUrl = metaOAuth.generateAuthUrl(state);
-    return NextResponse.redirect(authUrl);
-  } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : String(err);
-    return NextResponse.json({ error: 'Failed to initiate Meta connection', message }, { status: 500 });
+    const nonce = randomBytes(32).toString('hex');
+    const response = NextResponse.redirect(metaOAuth.generateAuthUrl(nonce));
+    response.headers.set('Cache-Control', 'no-store');
+    response.cookies.set(META_STATE_COOKIE, JSON.stringify({ nonce, workspaceId: workspaceId.data, userId }), {
+      path: META_CALLBACK_PATH,
+      httpOnly: true,
+      sameSite: 'lax',
+      secure: req.nextUrl.protocol === 'https:',
+      maxAge: 600,
+    });
+    return response;
+  } catch (err) {
+    console.error('[Meta OAuth] Start failed', { errorType: err instanceof Error ? err.name : typeof err });
+    return fail('failed');
   }
 }

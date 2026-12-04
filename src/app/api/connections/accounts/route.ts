@@ -26,9 +26,6 @@ export async function GET(req: NextRequest) {
         workspaceId,
         isActive: true,
       },
-      include: {
-        connection: true,
-      },
       orderBy: {
         createdAt: 'desc',
       },
@@ -110,9 +107,6 @@ export async function POST(req: NextRequest) {
           capabilitiesCache: capabilities,
           capabilitiesFetchedAt: new Date(),
           isActive: true,
-        },
-        include: {
-          connection: true,
         },
       });
 

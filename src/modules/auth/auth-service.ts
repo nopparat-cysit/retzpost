@@ -5,6 +5,7 @@
  * password hashing/storage simulation, and integration with the AppShell.
  */
 
+import { signOut } from 'next-auth/react';
 import { AuthUser, RegisterInput, AuthResponse } from './auth-types';
 
 export const AUTH_SESSION_KEY = 'retzpost_auth_session';
@@ -346,10 +347,10 @@ export function isEmailRegistered(email: string): boolean {
 /**
  * Log out current session
  */
-export function logoutUser(): void {
+export async function logoutUser(): Promise<void> {
   setCurrentUser(null);
   if (typeof window !== 'undefined') {
-    fetch('/api/auth/signout', { method: 'POST' }).catch(() => null);
+    await signOut({ redirect: false }).catch(() => null);
   }
 }
 

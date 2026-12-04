@@ -334,6 +334,17 @@ export interface AccountsTranslations {
   liveBadge: string;
   addFacebook: string;
   addInstagram: string;
+  metaContinue: string;
+  metaConnectionHelp: string;
+  metaConnected: string;
+  metaSetupRequired: string;
+  metaSignInRequired: string;
+  metaWorkspaceRequired: string;
+  metaConnectionExpired: string;
+  metaPermissionRequired: string;
+  metaPageRequired: string;
+  metaInstagramRequired: string;
+  metaConnectionFailed: string;
   addTiktok: string;
   addYoutube: string;
   addX: string;
