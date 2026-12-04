@@ -194,6 +194,35 @@ describe('Meta account connection routes', () => {
     expect(database.prisma.$transaction).not.toHaveBeenCalled();
   });
 
+  it('logs the failing Meta operation and code without logging the provider message or token', async () => {
+    const { callback, cookie, session } = await begin();
+    mockTokenAndPermissions(META_FACEBOOK_SCOPES);
+    graphFetch
+      .mockResolvedValueOnce(Response.json({ data: [] }))
+      .mockResolvedValueOnce(Response.json({
+        error: { code: 190, error_subcode: 467, message: 'Private provider details' },
+      }, { status: 400 }));
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    try {
+      const response = await finishConnection(new NextRequest(callback, { headers: { cookie: `${session}; ${cookie}` } }));
+
+      expect(response.headers.get('location')).toContain('metaError=failed');
+      expect(log).toHaveBeenCalledWith('[Meta OAuth] Connection failed', {
+        stage: 'pageDiscovery',
+        errorType: 'MetaApiError',
+        operation: 'debugToken',
+        status: 400,
+        code: 190,
+        subcode: 467,
+        reason: undefined,
+      });
+      expect(database.prisma.$transaction).not.toHaveBeenCalled();
+    } finally {
+      log.mockRestore();
+    }
+  });
+
   it('rejects callbacks after a RetzPost account switch', async () => {
     const { callback, cookie } = await begin();
     const response = await finishConnection(new NextRequest(callback, {

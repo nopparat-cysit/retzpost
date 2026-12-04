@@ -8,6 +8,7 @@ import {
   META_INSTAGRAM_SCOPES,
   META_STATE_COOKIE,
   MetaApiError,
+  MetaResponseError,
   metaOAuth,
 } from '@/providers/meta/oauth';
 
@@ -52,16 +53,20 @@ export async function GET(req: NextRequest) {
   if (!code) return finish('expired');
   if (!metaOAuth.isConfigured || !process.env.ENCRYPTION_KEYS_JSON) return finish('configuration');
 
+  let stage = 'workspaceAccess';
   try {
     if (await getMetaConnectionUser(req) !== userId) return finish('session');
     if (!await canConnectMetaAccount({ workspaceId, userId })) return finish('workspace');
 
+    stage = 'tokenExchange';
     const { accessToken, expiresIn } = await metaOAuth.exchangeCode(code);
+    stage = 'permissions';
     const scopes = await metaOAuth.getGrantedScopes(accessToken);
     const facebookGranted = META_FACEBOOK_SCOPES.every((scope) => scopes.has(scope));
     const instagramGranted = META_INSTAGRAM_SCOPES.every((scope) => scopes.has(scope));
     if (!facebookGranted && !instagramGranted) return finish('denied');
 
+    stage = 'pageDiscovery';
     const pages = await metaOAuth.getManagedPagesAndInstagram(accessToken, instagramGranted);
     if (pages.length === 0) return finish('noPages');
 
@@ -91,9 +96,11 @@ export async function GET(req: NextRequest) {
     if (channels.size === 0) return finish('noInstagram');
     const connectedChannels = Array.from(channels.values());
 
+    stage = 'tokenVault';
     const vault = new TokenVaultService();
     const connectedAt = new Date();
     const expiresAt = expiresIn ? new Date(connectedAt.getTime() + expiresIn * 1000) : null;
+    stage = 'saveChannels';
     await prisma.$transaction(async (tx) => {
       for (const channel of connectedChannels) {
         const { id, platform, handle, displayName, avatarUrl } = channel;
@@ -137,10 +144,15 @@ export async function GET(req: NextRequest) {
     if (!facebookGranted || !instagramGranted) return finish('denied');
     return finish(instagramCount === 0 ? 'noInstagram' : undefined);
   } catch (err) {
+    const providerError = err instanceof MetaApiError
+      ? { operation: err.operation, status: err.status, code: err.code, subcode: err.subcode }
+      : undefined;
     console.error('[Meta OAuth] Connection failed', {
+      stage,
       errorType: err instanceof Error ? err.name : typeof err,
-      status: err instanceof MetaApiError ? err.status : undefined,
+      ...providerError,
+      reason: err instanceof MetaResponseError ? err.reason : undefined,
     });
-    return finish('failed');
+    return finish(stage === 'tokenVault' ? 'configuration' : 'failed');
   }
 }

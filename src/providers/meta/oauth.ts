@@ -51,14 +51,24 @@ const graphErrorResponse = z.object({
 });
 
 type MetaPageAccount = z.infer<typeof accountSchema>;
+type MetaOperation = 'exchangeCode' | 'extendToken' | 'permissions' | 'listPages' | 'debugToken' | 'readPage';
+
+export class MetaResponseError extends Error {
+  constructor(public readonly reason: 'invalidPagination' | 'invalidUserToken' | 'appMismatch' | 'pageMismatch') {
+    super(reason);
+    this.name = 'MetaResponseError';
+  }
+}
 
 export class MetaApiError extends Error {
   constructor(
+    public readonly operation: MetaOperation,
     public readonly status: number,
     public readonly code?: number,
     public readonly subcode?: number,
   ) {
     super('Meta Graph API request failed');
+    this.name = 'MetaApiError';
   }
 }
 
@@ -93,7 +103,7 @@ export class MetaOAuthHelper {
       redirect_uri: this.redirectUri,
       code,
     }).toString();
-    const shortLived = tokenResponse.parse(await this.request(url));
+    const shortLived = tokenResponse.parse(await this.request('exchangeCode', url));
 
     url.search = new URLSearchParams({
       grant_type: 'fb_exchange_token',
@@ -101,13 +111,13 @@ export class MetaOAuthHelper {
       client_secret: this.appSecret,
       fb_exchange_token: shortLived.access_token,
     }).toString();
-    const token = tokenResponse.parse(await this.request(url));
+    const token = tokenResponse.parse(await this.request('extendToken', url));
     return { accessToken: token.access_token, expiresIn: token.expires_in };
   }
 
   public async getGrantedScopes(accessToken: string): Promise<Set<string>> {
     const url = new URL(`${graphBase}/me/permissions?limit=100`);
-    const result = permissionsResponse.parse(await this.request(url, accessToken));
+    const result = permissionsResponse.parse(await this.request('permissions', url, accessToken));
     return new Set(result.data.filter(({ status }) => status === 'granted').map(({ permission }) => permission));
   }
 
@@ -121,12 +131,12 @@ export class MetaOAuthHelper {
     const cursors = new Set<string>();
 
     for (;;) {
-      const result = accountsResponse.parse(await this.request(url, accessToken));
+      const result = accountsResponse.parse(await this.request('listPages', url, accessToken));
       for (const page of result.data) pages.set(page.id, page);
       if (!result.paging?.next) break;
 
       const cursor = result.paging.cursors?.after;
-      if (!cursor || cursors.has(cursor)) throw new Error('Invalid Meta accounts pagination');
+      if (!cursor || cursors.has(cursor)) throw new MetaResponseError('invalidPagination');
       cursors.add(cursor);
       url.searchParams.set('after', cursor);
     }
@@ -137,8 +147,9 @@ export class MetaOAuthHelper {
   private async getExplicitlyGrantedPages(accessToken: string, fields: string): Promise<MetaPageAccount[]> {
     const debugUrl = new URL(`${graphBase}/debug_token`);
     debugUrl.searchParams.set('input_token', accessToken);
-    const { data } = debugTokenResponse.parse(await this.request(debugUrl, `${this.appId}|${this.appSecret}`));
-    if (!data.is_valid || data.app_id !== this.appId) throw new Error('Invalid Meta user token');
+    const { data } = debugTokenResponse.parse(await this.request('debugToken', debugUrl, `${this.appId}|${this.appSecret}`));
+    if (!data.is_valid) throw new MetaResponseError('invalidUserToken');
+    if (data.app_id !== this.appId) throw new MetaResponseError('appMismatch');
 
     // A granular grant can name selected Pages even when the aggregate Page list is empty.
     const pageIds = new Set(data.granular_scopes.flatMap(({ scope, target_ids }) =>
@@ -149,8 +160,8 @@ export class MetaOAuthHelper {
       const pageUrl = new URL(`${graphBase}/${id}`);
       pageUrl.searchParams.set('fields', fields);
       try {
-        const page = accountSchema.parse(await this.request(pageUrl, accessToken));
-        if (page.id !== id) throw new Error('Unexpected Meta Page ID');
+        const page = accountSchema.parse(await this.request('readPage', pageUrl, accessToken));
+        if (page.id !== id) throw new MetaResponseError('pageMismatch');
         pages.push(page);
       } catch (error) {
         // Meta may list a grant for a Page the user can no longer access.
@@ -162,7 +173,7 @@ export class MetaOAuthHelper {
     return pages;
   }
 
-  private async request(url: URL, accessToken?: string): Promise<unknown> {
+  private async request(operation: MetaOperation, url: URL, accessToken?: string): Promise<unknown> {
     if (accessToken) {
       url.searchParams.set('appsecret_proof', createHmac('sha256', this.appSecret).update(accessToken).digest('hex'));
     }
@@ -175,7 +186,7 @@ export class MetaOAuthHelper {
       const body: unknown = await response.json().catch(() => null);
       const parsed = graphErrorResponse.safeParse(body);
       const providerError = parsed.success ? parsed.data.error : undefined;
-      throw new MetaApiError(response.status, providerError?.code, providerError?.error_subcode);
+      throw new MetaApiError(operation, response.status, providerError?.code, providerError?.error_subcode);
     }
     return response.json();
   }
