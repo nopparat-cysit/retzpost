@@ -226,6 +226,8 @@ export const th: TranslationSchema = {
     schedulePicker: 'ตั้งเวลาเผยแพร่',
     scheduleNow: 'เผยแพร่ทันที',
     scheduleLater: 'ตั้งเวลาล่วงหน้า',
+    scheduleInvalid: 'กรุณาเลือกวันที่และเวลาที่ถูกต้องในส่วนตั้งเวลาเผยแพร่',
+    scheduleInPast: 'กรุณาเลือกเวลาเผยแพร่ที่ยังมาไม่ถึง',
     publishing: 'กำลังเผยแพร่...',
     publishSuccess: 'เผยแพร่สำเร็จเรียบร้อย!',
     draftSaved: 'บันทึกร่างต้นฉบับแล้ว',

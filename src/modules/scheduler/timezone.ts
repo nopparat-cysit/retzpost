@@ -26,7 +26,7 @@ export function convertWallTimeToUtc(input: WallTimeInput): Date {
 
   // Parse as UTC first
   const naiveUtc = new Date(`${isoLocalString}Z`);
-  if (isNaN(naiveUtc.getTime())) {
+  if (!Number.isFinite(naiveUtc.getTime()) || naiveUtc.toISOString() !== `${isoLocalString}.000Z`) {
     throw new Error(`Invalid date or time values: ${date} ${time}`);
   }
 
@@ -69,7 +69,7 @@ export function validateFutureSchedule(
   const now = Date.now();
   const scheduledMs = scheduledUtc.getTime();
 
-  if (scheduledMs <= now + minimumLeadSeconds * 1000) {
+  if (!Number.isFinite(scheduledMs) || scheduledMs <= now + minimumLeadSeconds * 1000) {
     return {
       valid: false,
       error: `Scheduled time must be at least ${Math.round(minimumLeadSeconds / 60)} minute(s) in the future.`,
@@ -98,25 +98,20 @@ export function formatUtcToWallTime(
 
   const fullDisplay = formatter.format(utcDate);
 
-  const isoFormatter = new Intl.DateTimeFormat('en-CA', {
+  const numericFormatter = new Intl.DateTimeFormat('en-US', {
     timeZone: ianaTimezone,
     year: 'numeric',
     month: '2-digit',
     day: '2-digit',
-  });
-  const dateStr = isoFormatter.format(utcDate);
-
-  const timeFormatter = new Intl.DateTimeFormat('en-US', {
-    timeZone: ianaTimezone,
     hour: '2-digit',
     minute: '2-digit',
-    hour12: false,
+    hourCycle: 'h23',
   });
-  const timeStr = timeFormatter.format(utcDate);
+  const parts = Object.fromEntries(numericFormatter.formatToParts(utcDate).map(({ type, value }) => [type, value]));
 
   return {
-    dateStr,
-    timeStr,
+    dateStr: `${parts.year}-${parts.month}-${parts.day}`,
+    timeStr: `${parts.hour}:${parts.minute}`,
     fullDisplay,
   };
 }

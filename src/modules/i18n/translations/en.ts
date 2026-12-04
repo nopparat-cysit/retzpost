@@ -226,6 +226,8 @@ export const en: TranslationSchema = {
     schedulePicker: 'Schedule Dispatch',
     scheduleNow: 'Publish Immediately',
     scheduleLater: 'Schedule for Later',
+    scheduleInvalid: 'Choose a valid publishing date and time in the scheduling controls.',
+    scheduleInPast: 'Choose a publishing time in the future.',
     publishing: 'Publishing...',
     publishSuccess: 'Successfully dispatched!',
     draftSaved: 'Draft saved successfully',

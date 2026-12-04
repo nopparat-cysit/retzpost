@@ -69,6 +69,7 @@ import {
   SocialPlatformIcon 
 } from '@/components/ui/social-icons';
 import { WorkspaceRole, hasPermission } from '@/modules/workspaces/team-roles';
+import { convertWallTimeToUtc, formatUtcToWallTime, validateFutureSchedule } from '@/modules/scheduler/timezone';
 import { 
   isMockDataCleared, 
   subscribeToMockDataChange, 
@@ -77,6 +78,7 @@ import {
 } from '@/modules/data/mock-data-manager';
 
 type MediaTypeMode = 'PHOTOS' | 'VIDEO' | 'VIDEO_LANDSCAPE' | 'TEXT_ONLY';
+const SCHEDULING_TIME_ZONE = 'Asia/Bangkok';
 
 export interface ProjectWorkspace {
   id: string;
@@ -1178,8 +1180,22 @@ export default function CreatePostPage() {
 
   // Cadence
   const [publishMode, setPublishMode] = useState<'NOW' | 'SCHEDULED'>('NOW');
-  const [scheduledDate, setScheduledDate] = useState('2026-10-24');
-  const [scheduledTime, setScheduledTime] = useState('09:15');
+  const [scheduledDate, setScheduledDate] = useState('');
+  const [scheduledTime, setScheduledTime] = useState('');
+  const [scheduleError, setScheduleError] = useState<'invalid' | 'past' | null>(null);
+
+  const selectPublishMode = (mode: 'NOW' | 'SCHEDULED') => {
+    if (mode === 'SCHEDULED' && !scheduledDate) {
+      const fiveMinutes = 5 * 60_000;
+      const oneHourFromNow = Date.now() + 60 * 60_000;
+      const nextSlot = new Date(Math.ceil(oneHourFromNow / fiveMinutes) * fiveMinutes);
+      const { dateStr, timeStr } = formatUtcToWallTime(nextSlot, SCHEDULING_TIME_ZONE);
+      setScheduledDate(dateStr);
+      setScheduledTime(timeStr);
+    }
+    setScheduleError(null);
+    setPublishMode(mode);
+  };
 
   // Active Workspace Entity
   const activeWorkspace = useMemo(() => {
@@ -1359,6 +1375,26 @@ export default function CreatePostPage() {
       return;
     }
 
+    let scheduledForUtc: string | null = null;
+    if (publishMode === 'SCHEDULED') {
+      let scheduledUtc: Date;
+      try {
+        scheduledUtc = convertWallTimeToUtc({
+          date: scheduledDate,
+          time: scheduledTime,
+          ianaTimezone: SCHEDULING_TIME_ZONE,
+        });
+      } catch {
+        setScheduleError('invalid');
+        return;
+      }
+      if (!validateFutureSchedule(scheduledUtc, 0).valid) {
+        setScheduleError('past');
+        return;
+      }
+      scheduledForUtc = scheduledUtc.toISOString();
+    }
+
     setIsPublishing(true);
     try {
       const primaryAssetId =
@@ -1388,14 +1424,7 @@ export default function CreatePostPage() {
 
       const { content } = await contentRes.json();
 
-      // 2. Prepare scheduled date if in SCHEDULED mode
-      let scheduledForUtc: string | null = null;
-      if (publishMode === 'SCHEDULED') {
-        const scheduledDateTime = new Date(`${scheduledDate}T${scheduledTime}:00+07:00`);
-        scheduledForUtc = scheduledDateTime.toISOString();
-      }
-
-      // 3. Create publish batch
+      // 2. Create publish batch
       const batchRes = await fetch('/api/publish-batches', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -1413,7 +1442,7 @@ export default function CreatePostPage() {
         throw new Error(err.message || err.error || 'Failed to dispatch publish batch');
       }
 
-      // 4. Navigate to queue
+      // 3. Navigate to queue
       router.push('/publishing/queue');
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -3336,7 +3365,7 @@ export default function CreatePostPage() {
             <div className="flex items-center gap-2">
               <button
                 type="button"
-                onClick={() => setPublishMode('NOW')}
+                onClick={() => selectPublishMode('NOW')}
                 className={`flex-1 py-1.5 text-xs font-medium rounded-editorial border transition-colors ${
                   publishMode === 'NOW'
                     ? 'bg-brand-indigo text-white border-brand-indigo font-semibold shadow-2xs'
@@ -3347,7 +3376,7 @@ export default function CreatePostPage() {
               </button>
               <button
                 type="button"
-                onClick={() => setPublishMode('SCHEDULED')}
+                onClick={() => selectPublishMode('SCHEDULED')}
                 className={`flex-1 py-1.5 text-xs font-medium rounded-editorial border transition-colors ${
                   publishMode === 'SCHEDULED'
                     ? 'bg-brand-indigo text-white border-brand-indigo font-semibold shadow-2xs'
@@ -3364,25 +3393,27 @@ export default function CreatePostPage() {
                   <CustomDatePicker
                     label={locale === 'en' ? 'Target Date (Publishing Date)' : 'Target Date (วันที่ต้องการเผยแพร่)'}
                     value={scheduledDate}
-                    onChange={(d) => setScheduledDate(d)}
+                    onChange={(date) => {
+                      setScheduledDate(date);
+                      setScheduleError(null);
+                    }}
                     placeholder={locale === 'en' ? 'Select date...' : 'เลือกวันที่...'}
                     size="sm"
                     showPresets={true}
-                    markedDates={{
-                      '2026-10-24': { isPeak: true },
-                      '2026-10-25': { isPeak: true },
-                      '2026-10-31': { isPeak: true },
-                    }}
                   />
                 </div>
                 <div>
                   <CustomTimePicker
                     label={locale === 'en' ? 'Target Time (Publishing Time)' : 'Target Time (เวลาที่ต้องการเผยแพร่)'}
                     value={scheduledTime}
-                    onChange={(t) => setScheduledTime(t)}
+                    onChange={(time) => {
+                      setScheduledTime(time);
+                      setScheduleError(null);
+                    }}
                     placeholder={locale === 'en' ? 'Select time...' : 'เลือกเวลา...'}
                     size="sm"
                     showPeakSlots={true}
+                    format24
                   />
                 </div>
               </div>
@@ -4225,6 +4256,12 @@ export default function CreatePostPage() {
           </div>
 
           {/* Master Primary Action Button (Adaptive to RBAC Role) */}
+          {scheduleError && (
+            <p role="alert" className="text-xs text-semantic-error">
+              {t(scheduleError === 'past' ? 'create.scheduleInPast' : 'create.scheduleInvalid')}
+            </p>
+          )}
+
           {currentRole === 'CONTRIBUTOR' ? (
             <div className="space-y-1.5">
               <button

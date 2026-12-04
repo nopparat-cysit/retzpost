@@ -34,6 +34,13 @@ describe('Timezone Scheduler Engine', () => {
         })
       ).toThrowError(/Invalid date format/);
     });
+
+    it.each([
+      { date: '2026-02-31', time: '09:00' },
+      { date: '2026-10-24', time: '24:00' },
+    ])('rejects calendar values that JavaScript would roll into another day ($date $time)', (wallTime) => {
+      expect(() => convertWallTimeToUtc({ ...wallTime, ianaTimezone: 'Asia/Bangkok' })).toThrow(/Invalid date or time/);
+    });
   });
 
   describe('validateFutureSchedule', () => {
@@ -58,6 +65,13 @@ describe('Timezone Scheduler Engine', () => {
 
       expect(formatted.timeStr).toBe('09:00');
       expect(formatted.dateStr).toBe('2026-10-24');
+    });
+
+    it('formats Bangkok midnight on the next calendar day as 00:00', () => {
+      const formatted = formatUtcToWallTime(new Date('2026-12-04T17:00:00.000Z'), 'Asia/Bangkok');
+
+      expect(formatted.dateStr).toBe('2026-12-05');
+      expect(formatted.timeStr).toBe('00:00');
     });
   });
 });

@@ -240,6 +240,8 @@ export interface CreateTranslations {
   schedulePicker: string;
   scheduleNow: string;
   scheduleLater: string;
+  scheduleInvalid: string;
+  scheduleInPast: string;
   publishing: string;
   publishSuccess: string;
   draftSaved: string;

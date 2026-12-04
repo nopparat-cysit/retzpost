@@ -291,13 +291,15 @@ export function CustomTimePicker({
               </div>
               <div className="space-y-1">
                 {BANGKOK_PEAK_SLOTS.map((slot) => {
-                  const isSlotActive = value === slot.time;
+                  const { hour, minute, period } = parseTimeString(slot.time);
+                  const slotValue = format24 ? formatTimeOutput(hour, minute, period, true) : slot.time;
+                  const isSlotActive = value === slotValue;
                   return (
                     <button
                       key={slot.time}
                       type="button"
                       onClick={() => {
-                        onChange(slot.time);
+                        onChange(slotValue);
                         setIsOpen(false);
                       }}
                       className={`w-full flex items-center justify-between px-2 py-1 rounded text-left transition-colors text-[11px] ${
@@ -307,7 +309,7 @@ export function CustomTimePicker({
                       }`}
                     >
                       <div className="flex items-center gap-2 truncate">
-                        <span className="font-mono font-bold">{slot.time}</span>
+                        <span className="font-mono font-bold">{slotValue}</span>
                         <span className="text-[10px] opacity-80 truncate">
                           {activeLocale === 'th' ? slot.label : (slot.labelEn || slot.label)}
                         </span>
