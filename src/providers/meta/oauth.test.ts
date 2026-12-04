@@ -144,6 +144,56 @@ describe('Meta account connection routes', () => {
     expect(database.writes.platformAccount.upsert).toHaveBeenCalledTimes(1);
   });
 
+  it('imports explicitly authorized Pages when the aggregate Page list is empty', async () => {
+    const { callback, cookie, session } = await begin();
+    mockTokenAndPermissions(META_OAUTH_SCOPES);
+    graphFetch
+      .mockResolvedValueOnce(Response.json({ data: [] }))
+      .mockResolvedValueOnce(Response.json({
+        data: {
+          app_id: 'test-meta-app',
+          is_valid: true,
+          granular_scopes: [
+            { scope: 'pages_show_list', target_ids: ['123', '456', '456'] },
+            { scope: 'instagram_basic', target_ids: ['789'] },
+          ],
+        },
+      }))
+      .mockResolvedValueOnce(Response.json({ error: { code: 100, error_subcode: 33 } }, { status: 400 }))
+      .mockResolvedValueOnce(Response.json({
+        id: '456',
+        name: 'Bakery Page',
+        access_token: 'page-token',
+        instagram_business_account: { id: '789', username: 'bakery' },
+      }));
+
+    const response = await finishConnection(new NextRequest(callback, { headers: { cookie: `${session}; ${cookie}` } }));
+    const outcome = new URL(response.headers.get('location') ?? '');
+    expect(outcome.searchParams.get('metaFacebook')).toBe('1');
+    expect(outcome.searchParams.get('metaInstagram')).toBe('1');
+    expect(outcome.searchParams.get('metaError')).toBeNull();
+    expect(graphFetch.mock.calls.map(([url]) => new URL(String(url)).pathname).slice(4)).toEqual([
+      '/v25.0/debug_token', '/v25.0/123', '/v25.0/456',
+    ]);
+    expect(graphFetch.mock.calls[5]?.[1]?.headers).toEqual({ Authorization: 'Bearer long-token' });
+    expect(database.writes.platformAccount.upsert).toHaveBeenCalledTimes(2);
+  });
+
+  it('reports no Pages when Meta returns an empty list and no explicit Page grants', async () => {
+    const { callback, cookie, session } = await begin();
+    mockTokenAndPermissions(META_FACEBOOK_SCOPES);
+    graphFetch
+      .mockResolvedValueOnce(Response.json({ data: [] }))
+      .mockResolvedValueOnce(Response.json({
+        data: { app_id: 'test-meta-app', is_valid: true, granular_scopes: [{ scope: 'pages_show_list' }] },
+      }));
+
+    const response = await finishConnection(new NextRequest(callback, { headers: { cookie: `${session}; ${cookie}` } }));
+    expect(response.headers.get('location')).toContain('metaError=noPages');
+    expect(graphFetch).toHaveBeenCalledTimes(5);
+    expect(database.prisma.$transaction).not.toHaveBeenCalled();
+  });
+
   it('rejects callbacks after a RetzPost account switch', async () => {
     const { callback, cookie } = await begin();
     const response = await finishConnection(new NextRequest(callback, {

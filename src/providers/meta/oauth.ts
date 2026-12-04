@@ -10,8 +10,9 @@ export const META_OAUTH_SCOPES = Array.from(new Set([...META_FACEBOOK_SCOPES, ..
 
 const graphVersion = 'v25.0';
 const graphBase = `https://graph.facebook.com/${graphVersion}`;
+const pageIdSchema = z.string().regex(/^\d+$/);
 const accountSchema = z.object({
-  id: z.string().regex(/^\d+$/),
+  id: pageIdSchema,
   name: z.string(),
   access_token: z.string().min(1),
   instagram_business_account: z.object({
@@ -35,11 +36,28 @@ const tokenResponse = z.object({
   access_token: z.string().min(1),
   expires_in: z.number().positive().optional(),
 });
+const debugTokenResponse = z.object({
+  data: z.object({
+    app_id: z.string(),
+    is_valid: z.boolean(),
+    granular_scopes: z.array(z.object({
+      scope: z.string(),
+      target_ids: z.array(pageIdSchema).nullish(),
+    })).default([]),
+  }),
+});
+const graphErrorResponse = z.object({
+  error: z.object({ code: z.number(), error_subcode: z.number().optional() }),
+});
 
 type MetaPageAccount = z.infer<typeof accountSchema>;
 
 export class MetaApiError extends Error {
-  constructor(public readonly status: number) {
+  constructor(
+    public readonly status: number,
+    public readonly code?: number,
+    public readonly subcode?: number,
+  ) {
     super('Meta Graph API request failed');
   }
 }
@@ -95,22 +113,53 @@ export class MetaOAuthHelper {
 
   public async getManagedPagesAndInstagram(accessToken: string, includeInstagram: boolean): Promise<MetaPageAccount[]> {
     const url = new URL(`${graphBase}/me/accounts`);
-    url.searchParams.set('fields', includeInstagram
+    const fields = includeInstagram
       ? 'id,name,access_token,instagram_business_account{id,username,name,profile_picture_url}'
-      : 'id,name,access_token');
+      : 'id,name,access_token';
+    url.searchParams.set('fields', fields);
     const pages = new Map<string, MetaPageAccount>();
     const cursors = new Set<string>();
 
     for (;;) {
       const result = accountsResponse.parse(await this.request(url, accessToken));
       for (const page of result.data) pages.set(page.id, page);
-      if (!result.paging?.next) return Array.from(pages.values());
+      if (!result.paging?.next) break;
 
       const cursor = result.paging.cursors?.after;
       if (!cursor || cursors.has(cursor)) throw new Error('Invalid Meta accounts pagination');
       cursors.add(cursor);
       url.searchParams.set('after', cursor);
     }
+    if (pages.size > 0) return Array.from(pages.values());
+    return this.getExplicitlyGrantedPages(accessToken, fields);
+  }
+
+  private async getExplicitlyGrantedPages(accessToken: string, fields: string): Promise<MetaPageAccount[]> {
+    const debugUrl = new URL(`${graphBase}/debug_token`);
+    debugUrl.searchParams.set('input_token', accessToken);
+    const { data } = debugTokenResponse.parse(await this.request(debugUrl, `${this.appId}|${this.appSecret}`));
+    if (!data.is_valid || data.app_id !== this.appId) throw new Error('Invalid Meta user token');
+
+    // A granular grant can name selected Pages even when the aggregate Page list is empty.
+    const pageIds = new Set(data.granular_scopes.flatMap(({ scope, target_ids }) =>
+      scope === 'pages_show_list' ? target_ids ?? [] : [],
+    ));
+    const pages: MetaPageAccount[] = [];
+    for (const id of Array.from(pageIds)) {
+      const pageUrl = new URL(`${graphBase}/${id}`);
+      pageUrl.searchParams.set('fields', fields);
+      try {
+        const page = accountSchema.parse(await this.request(pageUrl, accessToken));
+        if (page.id !== id) throw new Error('Unexpected Meta Page ID');
+        pages.push(page);
+      } catch (error) {
+        // Meta may list a grant for a Page the user can no longer access.
+        const unavailable = error instanceof MetaApiError
+          && (error.code === 10 || error.code === 200 || (error.code === 100 && error.subcode === 33));
+        if (!unavailable) throw error;
+      }
+    }
+    return pages;
   }
 
   private async request(url: URL, accessToken?: string): Promise<unknown> {
@@ -122,7 +171,12 @@ export class MetaOAuthHelper {
       redirect: 'error',
       headers: accessToken ? { Authorization: `Bearer ${accessToken}` } : undefined,
     });
-    if (!response.ok) throw new MetaApiError(response.status);
+    if (!response.ok) {
+      const body: unknown = await response.json().catch(() => null);
+      const parsed = graphErrorResponse.safeParse(body);
+      const providerError = parsed.success ? parsed.data.error : undefined;
+      throw new MetaApiError(response.status, providerError?.code, providerError?.error_subcode);
+    }
     return response.json();
   }
 }
