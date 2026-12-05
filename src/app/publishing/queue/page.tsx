@@ -1,7 +1,9 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import Link from 'next/link';
+import { getCurrentUser, subscribeToAuthChange } from '@/modules/auth/auth-service';
+import { BANGKOK_TIME_ZONE } from '@/modules/scheduler/timezone';
 import { 
   Play, 
   ExternalLink, 
@@ -63,6 +65,7 @@ interface QueueJobItem extends ExportableJob {
   maxAttempts: number;
   scheduledOrExecutedAt: string;
   liveUrl?: string;
+  legacySchedule?: boolean;
   errorSafeMessage?: string;
   errorCode?: string;
   submittedBy?: string;
@@ -242,11 +245,20 @@ export default function PublishingQueuePage() {
   const [copiedNotification, setCopiedNotification] = useState(false);
   const [downloadNotice, setDownloadNotice] = useState<string | null>(null);
 
-  const activeWorkspaceId = 'dfec755f-256c-4182-813f-a69266c7b6f0';
+  const [activeWorkspaceId, setActiveWorkspaceId] = useState('');
+  useEffect(() => {
+    const requestedWorkspace = new URLSearchParams(window.location.search).get('workspaceId');
+    const sync = (user: ReturnType<typeof getCurrentUser>) => {
+      setActiveWorkspaceId(requestedWorkspace || user?.activeWorkspaceId || '');
+    };
+    sync(getCurrentUser());
+    return subscribeToAuthChange(sync);
+  }, []);
 
-  const fetchBatches = async () => {
+  const fetchBatches = useCallback(async (signal?: AbortSignal) => {
+    if (!activeWorkspaceId) return;
     try {
-      const res = await fetch(`/api/publish-batches?workspaceId=${activeWorkspaceId}`);
+      const res = await fetch(`/api/publish-batches?workspaceId=${encodeURIComponent(activeWorkspaceId)}`, { signal });
       if (res.ok) {
         const data = await res.json();
         if (Array.isArray(data.batches)) {
@@ -257,10 +269,10 @@ export default function PublishingQueuePage() {
                 const publishedAt = job.publication?.publishedAt;
                 const scheduledAt = job.scheduledForUtc || batch.scheduledForUtc;
                 const timeDisplay = publishedAt
-                  ? new Date(publishedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+                  ? new Date(publishedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', timeZone: BANGKOK_TIME_ZONE })
                   : scheduledAt
-                  ? `Scheduled ${new Date(scheduledAt).toLocaleDateString([], { month: 'short', day: 'numeric' })} ${new Date(scheduledAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`
-                  : new Date(job.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+                  ? `Scheduled ${new Date(scheduledAt).toLocaleDateString([], { month: 'short', day: 'numeric', timeZone: BANGKOK_TIME_ZONE })} ${new Date(scheduledAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', timeZone: BANGKOK_TIME_ZONE })}`
+                  : new Date(job.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', timeZone: BANGKOK_TIME_ZONE });
 
                 mappedJobs.push({
                   id: job.id,
@@ -279,7 +291,8 @@ export default function PublishingQueuePage() {
                   attemptCount: job.attemptCount || 0,
                   maxAttempts: job.maxAttempts || 4,
                   scheduledOrExecutedAt: timeDisplay,
-                  liveUrl: job.publication?.remotePermalink,
+                  liveUrl: batch.requestedByUserId ? job.publication?.remotePermalink : undefined,
+                  legacySchedule: !batch.requestedByUserId,
                   errorCode: job.lastErrorCode || undefined,
                   errorSafeMessage: job.lastErrorSafeMessage || undefined,
                   submittedBy: 'Studio Member',
@@ -291,41 +304,40 @@ export default function PublishingQueuePage() {
         }
       }
     } catch (err) {
-      console.error('Failed to fetch publish batches:', err);
+      if (!signal?.aborted) console.error('Failed to fetch publish batches:', err);
     }
-  };
+  }, [activeWorkspaceId]);
 
   useEffect(() => {
-    fetchBatches();
-  }, []);
+    const controller = new AbortController();
+    void fetchBatches(controller.signal);
+    const interval = window.setInterval(() => {
+      if (document.visibilityState === 'visible') void fetchBatches(controller.signal);
+    }, 15_000);
+    return () => {
+      controller.abort();
+      window.clearInterval(interval);
+    };
+  }, [fetchBatches]);
 
   const handleRetry = async (jobId: string, batchId?: string) => {
-    if (batchId) {
-      try {
-        await fetch(`/api/publish-batches/${batchId}`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ jobId }),
-        });
-        await fetchBatches();
-        return;
-      } catch (err) {
-        console.error('Failed to retry batch job:', err);
-      }
+    if (!batchId) return;
+    const response = await fetch(`/api/publish-batches/${batchId}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ jobId }),
+    }).catch(() => null);
+    if (!response?.ok) {
+      const error = await response?.json().catch(() => null);
+      alert(error?.error || t('queue.statusFailed'));
     }
-    setJobs((prev) =>
-      prev.map((j) => (j.id === jobId ? { ...j, status: 'QUEUED', attemptCount: j.attemptCount + 1 } : j))
-    );
+    await fetchBatches();
   };
 
-  const handleRetryAllFailed = () => {
-    setJobs((prev) =>
-      prev.map((j) =>
-        ['FAILED_RETRYABLE', 'FAILED_FINAL'].includes(j.status)
-          ? { ...j, status: 'QUEUED', attemptCount: j.attemptCount + 1 }
-          : j
-      )
-    );
+  const handleRetryAllFailed = async () => {
+    for (const job of jobs) {
+      if (job.status === 'FAILED_RETRYABLE' && !job.legacySchedule) await handleRetry(job.id, job.batchId);
+    }
   };
 
   const handleEmergencyRevoke = async (batchId: string) => {
@@ -383,7 +395,7 @@ export default function PublishingQueuePage() {
 
   const reviewCount = jobs.filter((j) => ['PENDING_REVIEW', 'NEEDS_REVISION'].includes(j.status)).length;
   const failedJobsCount = jobs.filter((j) =>
-    ['FAILED_RETRYABLE', 'FAILED_FINAL', 'REVOKED'].includes(j.status) || Boolean(j.errorSafeMessage)
+    ['FAILED_RETRYABLE', 'FAILED_FINAL', 'UNKNOWN_RECONCILE', 'REVOKED'].includes(j.status) || Boolean(j.errorSafeMessage)
   ).length;
 
   const inFlightCount = jobs.filter((j) => ['QUEUED', 'UPLOADING', 'PROCESSING', 'SCHEDULED'].includes(j.status)).length;
@@ -393,7 +405,7 @@ export default function PublishingQueuePage() {
     if (filterTab === 'REVIEW') return ['PENDING_REVIEW', 'NEEDS_REVISION'].includes(j.status);
     if (filterTab === 'IN_FLIGHT') return ['QUEUED', 'UPLOADING', 'PROCESSING', 'SCHEDULED'].includes(j.status);
     if (filterTab === 'COMPLETED') return ['PUBLISHED', 'SENT_TO_INBOX'].includes(j.status);
-    if (filterTab === 'FAILED') return ['FAILED_RETRYABLE', 'FAILED_FINAL', 'REVOKED'].includes(j.status);
+    if (filterTab === 'FAILED') return ['FAILED_RETRYABLE', 'FAILED_FINAL', 'UNKNOWN_RECONCILE', 'REVOKED'].includes(j.status);
     return true;
   });
 
@@ -604,7 +616,7 @@ export default function PublishingQueuePage() {
                     badgeText = 'Reel/Shorts';
                   }
 
-                  const isFailed = ['FAILED_RETRYABLE', 'FAILED_FINAL', 'REVOKED'].includes(job.status);
+                  const isFailed = ['FAILED_RETRYABLE', 'FAILED_FINAL', 'UNKNOWN_RECONCILE', 'REVOKED'].includes(job.status);
 
                   return (
                     <tr 
@@ -723,7 +735,7 @@ export default function PublishingQueuePage() {
                           </div>
                         )}
 
-                        {job.status === 'FAILED_RETRYABLE' && (
+                        {job.status === 'FAILED_RETRYABLE' && !job.legacySchedule && (
                           <button
                             onClick={() => handleRetry(job.id, job.batchId)}
                             className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-mono font-medium text-accent-terracotta hover:bg-accent-terracotta/10 rounded border border-accent-terracotta/30 transition-colors shadow-2xs cursor-pointer"
@@ -731,6 +743,10 @@ export default function PublishingQueuePage() {
                             <RefreshCw className="w-3 h-3" />
                             <span>Retry</span>
                           </button>
+                        )}
+
+                        {job.status === 'UNKNOWN_RECONCILE' && (
+                          <span className="text-xs font-sans text-accent-terracotta">{t('queue.reviewOutcome')}</span>
                         )}
 
                         {job.status === 'FAILED_FINAL' && (
@@ -746,7 +762,7 @@ export default function PublishingQueuePage() {
                         {job.status === 'SCHEDULED' && (
                           <div className="flex flex-col items-end gap-1">
                             <span className="font-mono text-ink-secondary text-[11px]">
-                              {locale === 'th' ? 'รอเวลาเผยแพร่' : 'Pending Clock'}
+                              {job.legacySchedule ? t('queue.legacySchedule') : t('queue.statusScheduled')}
                             </span>
                             {job.batchId && (
                               <button

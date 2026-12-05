@@ -41,6 +41,10 @@ export interface PresignedUploadResult {
   expiresInSeconds: number;
 }
 
+export function metaFeedJpegKey(sourceKey: string) {
+  return sourceKey.replace(/\/source\.[^/]+$/, '/meta-feed.jpg');
+}
+
 export class StorageService {
   private client: S3Client;
   private bucket: string;

@@ -1,5 +1,6 @@
 import { createHmac } from 'node:crypto';
 import { z } from 'zod';
+import { META_GRAPH_BASE as graphBase, META_GRAPH_VERSION as graphVersion } from './graph';
 
 export const META_CALLBACK_PATH = '/api/connections/meta/callback';
 export const META_STATE_COOKIE = 'retzpost_meta_oauth';
@@ -8,8 +9,6 @@ export const META_FACEBOOK_SCOPES = [...META_PAGE_SCOPES, 'pages_manage_posts'] 
 export const META_INSTAGRAM_SCOPES = [...META_PAGE_SCOPES, 'instagram_basic', 'instagram_content_publish'] as const;
 export const META_OAUTH_SCOPES = Array.from(new Set([...META_FACEBOOK_SCOPES, ...META_INSTAGRAM_SCOPES]));
 
-const graphVersion = 'v25.0';
-const graphBase = `https://graph.facebook.com/${graphVersion}`;
 const pageIdSchema = z.string().regex(/^\d+$/);
 const accountSchema = z.object({
   id: pageIdSchema,

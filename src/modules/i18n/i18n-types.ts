@@ -242,6 +242,8 @@ export interface CreateTranslations {
   scheduleLater: string;
   scheduleInvalid: string;
   scheduleInPast: string;
+  metaPhotoFeedOnly: string;
+  metaPhotoFilesRequired: string;
   publishing: string;
   publishSuccess: string;
   draftSaved: string;
@@ -285,6 +287,8 @@ export interface QueueTranslations {
   emergencyRevoke: string;
   retryDispatch: string;
   queueEmpty: string;
+  reviewOutcome: string;
+  legacySchedule: string;
 }
 
 export interface TeamTranslations {

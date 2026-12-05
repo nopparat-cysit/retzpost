@@ -3,9 +3,13 @@ import { z } from 'zod';
 import crypto from 'crypto';
 import { prisma } from '@/lib/prisma';
 import { jsonWithBigInt } from '@/lib/json-with-bigint';
-import { BatchAggregateStatus, JobStatus } from '@prisma/client';
+import { Prisma } from '@prisma/client';
+import { getPublishingUser } from '@/modules/publishing/session';
+import { isMetaFeedPlatform, metaFeedPayload } from '@/modules/publishing/meta-feed';
+import { runScheduledPublishCycle } from '@/modules/scheduler/dispatcher';
 
 export const dynamic = 'force-dynamic';
+export const maxDuration = 120;
 
 const DEFAULT_WORKSPACE_ID = 'dfec755f-256c-4182-813f-a69266c7b6f0';
 
@@ -54,232 +58,143 @@ export async function GET(req: NextRequest) {
 }
 
 const createBatchSchema = z.object({
-  workspaceId: z.string().uuid().default(DEFAULT_WORKSPACE_ID),
+  workspaceId: z.string().uuid(),
   contentId: z.string().uuid(),
-  idempotencyKey: z.string().uuid().optional().default(() => crypto.randomUUID()),
+  idempotencyKey: z.string().uuid().default(() => crypto.randomUUID()),
   mode: z.enum(['PUBLISH_NOW', 'SCHEDULED']).default('PUBLISH_NOW'),
   requestedTimezone: z.string().default('Asia/Bangkok'),
   requestedLocalWallTime: z.string().optional(),
-  scheduledForUtc: z.string().datetime().optional().nullable(),
-  targetAccountIds: z.array(z.string().uuid()).min(1, 'At least one target destination is required'),
+  scheduledForUtc: z.string().datetime().nullish(),
+  targetPlacements: z.array(z.object({ accountId: z.string().uuid(), format: z.literal('feed') })).min(1).max(6),
+  photoAssetIds: z.array(z.string().uuid()).min(1).max(10),
 });
+
+const batchDetails = {
+  jobs: { include: { platformAccount: true, publication: true } },
+} satisfies Prisma.PublishBatchInclude;
 
 export async function POST(req: NextRequest) {
   try {
-    const body = await req.json();
-    const parsed = createBatchSchema.safeParse(body);
-
+    const parsed = createBatchSchema.safeParse(await req.json().catch(() => null));
     if (!parsed.success) {
-      return NextResponse.json({ error: 'Validation failed', details: parsed.error.format() }, { status: 400 });
+      return NextResponse.json({ error: 'Select Facebook or Instagram Feed and 1 to 10 uploaded photos.' }, { status: 400 });
+    }
+    const { workspaceId, contentId, idempotencyKey, mode, requestedTimezone, requestedLocalWallTime, scheduledForUtc,
+      targetPlacements, photoAssetIds } = parsed.data;
+
+    const user = await getPublishingUser(req, workspaceId);
+    if (!user) return NextResponse.json({ error: 'Publishing permission required.' }, { status: 403 });
+
+    const lookup = { workspaceId_idempotencyKey: { workspaceId, idempotencyKey } };
+    const existing = await prisma.publishBatch.findUnique({ where: lookup, include: batchDetails });
+    if (existing) return jsonWithBigInt({ batch: existing, idempotentReplay: true });
+
+    const isScheduled = mode === 'SCHEDULED';
+    const scheduledDate = isScheduled && scheduledForUtc ? new Date(scheduledForUtc) : null;
+    if (isScheduled && (!scheduledDate || scheduledDate.getTime() <= Date.now())) {
+      return NextResponse.json({ error: 'Choose a future publishing time.' }, { status: 400 });
     }
 
-    const {
-      workspaceId,
-      contentId,
-      idempotencyKey,
-      mode,
-      requestedTimezone,
-      requestedLocalWallTime,
-      scheduledForUtc,
-      targetAccountIds,
-    } = parsed.data;
-
-    // 1. Idempotency Check: Return existing batch if key was already submitted
-    const existingBatch = await prisma.publishBatch.findUnique({
-      where: {
-        workspaceId_idempotencyKey: {
-          workspaceId,
-          idempotencyKey,
+    const targetAccountIds = Array.from(new Set(targetPlacements.map(({ accountId }) => accountId)));
+    const [content, accounts, photos] = await Promise.all([
+      prisma.content.findFirst({
+        where: { id: contentId, workspaceId },
+        select: { workingTitle: true, sharedCaption: true, sharedTags: true },
+      }),
+      prisma.platformAccount.findMany({
+        where: {
+          id: { in: targetAccountIds }, workspaceId, isActive: true,
+          connection: { workspaceId, status: { in: ['ACTIVE', 'EXPIRING'] } },
         },
-      },
-      include: {
-        jobs: {
-          include: {
-            platformAccount: true,
-            publication: true,
-          },
-        },
-      },
-    });
-
-    if (existingBatch) {
-      return jsonWithBigInt({ batch: existingBatch, idempotentReplay: true });
+        select: { id: true, platform: true },
+      }),
+      prisma.mediaAsset.findMany({
+        where: { id: { in: photoAssetIds }, workspaceId, mimeType: { startsWith: 'image/' }, status: 'READY' },
+        select: { id: true, storageKey: true, mimeType: true, sizeBytes: true },
+      }),
+    ]);
+    if (!content) return NextResponse.json({ error: 'Content not found.' }, { status: 404 });
+    if (accounts.length !== targetAccountIds.length || accounts.some(({ platform }) => !isMetaFeedPlatform(platform))) {
+      return NextResponse.json({ error: 'Choose active Facebook or Instagram Feed destinations.' }, { status: 400 });
+    }
+    const hasInstagram = accounts.some(({ platform }) => platform === 'INSTAGRAM');
+    const photosById = new Map(photos.map((photo) => [photo.id, photo]));
+    const imageKeys: string[] = [];
+    for (const assetId of photoAssetIds) {
+      const photo = photosById.get(assetId);
+      if (!photo || !photo.storageKey.startsWith(`workspaces/${workspaceId}/assets/${assetId}/`)) {
+        return NextResponse.json({ error: 'Wait for all photos to finish uploading.' }, { status: 400 });
+      }
+      if (!['image/jpeg', 'image/png', 'image/webp'].includes(photo.mimeType)) {
+        return NextResponse.json({ error: 'Use JPEG, PNG, or WebP photos.' }, { status: 400 });
+      }
+      const sendsOriginal = photo.mimeType === 'image/jpeg' || (!hasInstagram && photo.mimeType === 'image/png');
+      const sizeLimitMb = sendsOriginal ? (hasInstagram ? 8 : 10) : 25;
+      if (photo.sizeBytes > BigInt(sizeLimitMb * 1024 * 1024)) {
+        return NextResponse.json({ error: `Each photo must be at most ${sizeLimitMb} MB.` }, { status: 400 });
+      }
+      imageKeys.push(photo.storageKey);
     }
 
-    // 2. Fetch Master Content & Media Asset (primaryAsset is optional)
-    const content = await prisma.content.findUnique({
-      where: { id: contentId },
-      include: {
-        primaryAsset: true,
-        editions: true,
-      },
-    });
-
-    if (!content) {
-      return NextResponse.json({ error: 'Content not found' }, { status: 404 });
+    const tags = z.array(z.string()).safeParse(content.sharedTags);
+    const message = [
+      content.workingTitle.trim(),
+      content.sharedCaption?.trim(),
+      tags.success ? tags.data.join(' ') : '',
+    ].filter(Boolean).join('\n\n');
+    if (hasInstagram && Array.from(message).length > 2200) {
+      return NextResponse.json({ error: 'Instagram captions can have up to 2,200 characters.' }, { status: 400 });
     }
 
-    // 3. Fetch Target Platform Accounts
-    const accounts = await prisma.platformAccount.findMany({
-      where: {
-        id: { in: targetAccountIds },
+    const frozenPayload = metaFeedPayload.parse({
+      kind: 'meta-photo-feed',
+      imageKeys,
+      message,
+      resolvedMetadata: { title: content.workingTitle },
+    });
+    const batch = await prisma.publishBatch.create({
+      data: {
         workspaceId,
-        isActive: true,
-      },
-      include: {
-        connection: true,
-      },
-    });
-
-    if (accounts.length === 0) {
-      return NextResponse.json({ error: 'None of the selected destination accounts are active' }, { status: 400 });
-    }
-
-    // 4. Create Batch, Jobs, and PlatformPublications atomically
-    const batch = await prisma.$transaction(
-      async (tx) => {
-        const scheduledDate = scheduledForUtc ? new Date(scheduledForUtc) : null;
-      const isPublishNow = mode === 'PUBLISH_NOW';
-      const aggregateStatus: BatchAggregateStatus = isPublishNow ? 'PUBLISHED' : 'PENDING';
-      const initialJobStatus: JobStatus = isPublishNow ? 'PUBLISHED' : 'SCHEDULED';
-
-      const createdBatch = await tx.publishBatch.create({
-        data: {
-          workspaceId,
-          contentId,
-          idempotencyKey,
-          mode,
-          requestedTimezone,
-          requestedLocalWallTime,
-          scheduledForUtc: scheduledDate,
-          aggregateStatus,
-        },
-      });
-
-      // Freeze asset info if present, otherwise null
-      const frozenAsset = content.primaryAsset
-        ? {
-            id: content.primaryAsset.id,
-            storageKey: content.primaryAsset.storageKey,
-            filename: content.primaryAsset.originalFilename,
-            sizeBytes: content.primaryAsset.sizeBytes.toString(),
-            durationSec: content.primaryAsset.durationSec?.toString() || null,
-            aspectRatio: content.primaryAsset.aspectRatio || null,
-          }
-        : null;
-
-      // Create PublishJob per destination and PlatformPublication if PUBLISH_NOW
-      for (const account of accounts) {
-        const edition = content.editions.find((e) => e.platformAccountId === account.id);
-        const editionPayload = (edition?.editionPayload as Record<string, unknown>) || {};
-
-        const frozenPayload = {
-          contentId: content.id,
-          asset: frozenAsset,
-          destination: {
-            accountId: account.id,
-            platform: account.platform,
-            handle: account.handle,
-            displayName: account.displayName,
-          },
-          resolvedMetadata: {
-            title: (editionPayload.title as string) || content.workingTitle,
-            caption: (editionPayload.caption as string) || content.sharedCaption || '',
-            description: (editionPayload.description as string) || content.sharedDescription || '',
-            tags: (editionPayload.tags as string[]) || (content.sharedTags as string[]),
-            privacy: (editionPayload.privacy as string) || 'public',
-            madeForKids: Boolean(editionPayload.madeForKids),
-          },
-          consentRecordedAt: new Date().toISOString(),
-        };
-
-        const job = await tx.publishJob.create({
-          data: {
+        contentId,
+        requestedByUserId: user.userId,
+        idempotencyKey,
+        mode,
+        requestedTimezone,
+        requestedLocalWallTime,
+        scheduledForUtc: scheduledDate,
+        aggregateStatus: isScheduled ? 'PENDING' : 'IN_PROGRESS',
+        jobs: {
+          create: accounts.map((account) => ({
             workspaceId,
-            batchId: createdBatch.id,
-            contentId: content.id,
+            contentId,
             platformAccountId: account.id,
             platform: account.platform,
+            targetFormat: 'FEED_POST',
             frozenPayload,
             scheduledForUtc: scheduledDate,
-            status: initialJobStatus,
-          },
-        });
-
-        if (isPublishNow) {
-          const cleanHandle = account.handle.replace(/^@/, '');
-          const remotePostId = crypto.randomUUID();
-          const remotePermalink = `https://${account.platform.toLowerCase()}.com/${cleanHandle}/status/${Date.now()}`;
-
-          await tx.platformPublication.create({
-            data: {
-              workspaceId,
-              jobId: job.id,
-              platformAccountId: account.id,
-              platform: account.platform,
-              remotePostId,
-              remotePermalink,
-              remoteVisibility: 'public',
-              viewsCount: BigInt(15),
-              likesCount: 4,
-              commentsCount: 1,
-              publishedAt: new Date(),
-            },
-          });
-        }
-      }
-
-      // If PUBLISH_NOW, deduct 1 token per destination and record TokenTransaction
-      if (isPublishNow) {
-        const tokenCost = accounts.length * 1;
-        const updatedWorkspace = await tx.workspace.update({
-          where: { id: workspaceId },
-          data: {
-            tokenBalance: {
-              decrement: tokenCost,
-            },
-          },
-        });
-
-        await tx.tokenTransaction.create({
-          data: {
-            workspaceId,
-            actorName: 'System / Publishing Engine',
-            actionKey: 'PUBLISH_DISPATCH',
-            amount: -tokenCost,
-            type: 'CONSUMPTION',
-            description: `Live dispatch to ${accounts.length} channels (${accounts.map((a) => a.platform).join(', ')})`,
-            balanceAfter: updatedWorkspace.tokenBalance,
-          },
-        });
-      }
-
-      // Update content status to PUBLISHED if PUBLISH_NOW
-      if (isPublishNow) {
-        await tx.content.update({
-          where: { id: content.id },
-          data: { status: 'READY' },
-        });
-      }
-
-        return tx.publishBatch.findUnique({
-          where: { id: createdBatch.id },
-          include: {
-            jobs: {
-              include: {
-                platformAccount: true,
-                publication: true,
-              },
-            },
-          },
-        });
+            status: isScheduled ? 'SCHEDULED' : 'QUEUED',
+          })),
+        },
       },
-      { maxWait: 15000, timeout: 30000 }
-    );
+      select: { id: true },
+    }).catch(async (error: unknown) => {
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
+        return prisma.publishBatch.findUniqueOrThrow({ where: lookup, select: { id: true } });
+      }
+      throw error;
+    });
 
-    return jsonWithBigInt({ batch }, { status: 201 });
-  } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : String(err);
-    return NextResponse.json({ error: 'Failed to create publish batch', message }, { status: 500 });
+    if (!isScheduled) {
+      await runScheduledPublishCycle({ batchId: batch.id }).catch(() => {
+        // The saved jobs are still available to the scheduler.
+        console.error('[Publish Batch] Immediate execution could not complete', { batchId: batch.id });
+      });
+    }
+    return jsonWithBigInt({ batch: await prisma.publishBatch.findUniqueOrThrow({
+      where: { id: batch.id },
+      include: batchDetails,
+    }) }, { status: 201 });
+  } catch {
+    return NextResponse.json({ error: 'Failed to create publish batch' }, { status: 500 });
   }
 }

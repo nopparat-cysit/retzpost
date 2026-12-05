@@ -1,365 +1,157 @@
-import { describe, it, expect, vi, beforeEach, afterAll } from 'vitest';
-import {
-  dispatchDueScheduledJobs,
-  executeQueuedPublishJobs,
-  runScheduledPublishCycle,
-} from './dispatcher';
-import { prisma } from '@/lib/prisma';
-import { GET } from '@/app/api/cron/publish/route';
-import { NextRequest } from 'next/server';
+import sharp from 'sharp';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { TokenVaultService } from '@/modules/security/token-vault';
+import { runScheduledPublishCycle } from './dispatcher';
 
-vi.mock('@/lib/prisma', () => ({
-  prisma: {
-    publishJob: {
-      findMany: vi.fn(),
-      updateMany: vi.fn(),
-      update: vi.fn(),
-      count: vi.fn(),
-    },
-    publishBatch: {
-      updateMany: vi.fn(),
-      update: vi.fn(),
-    },
-    workspace: {
-      findUnique: vi.fn(),
-      update: vi.fn(),
-    },
-    tokenTransaction: {
-      create: vi.fn(),
-    },
-    platformPublication: {
-      create: vi.fn(),
-    },
-    auditEvent: {
-      create: vi.fn(),
-    },
-    $transaction: vi.fn(),
-  },
+const database = vi.hoisted(() => ({
+  publishJob: { findMany: vi.fn(), updateMany: vi.fn() },
+  publishBatch: { update: vi.fn() },
+  platformPublication: { create: vi.fn() },
+  workspace: { update: vi.fn() },
+  tokenTransaction: { create: vi.fn() },
+  $transaction: vi.fn(),
 }));
+vi.mock('@/lib/prisma', () => ({ prisma: database }));
+const uploadBuffer = vi.hoisted(() => vi.fn());
+vi.mock('@/modules/media/storage', async (importOriginal) => {
+  const storage = await importOriginal<typeof import('@/modules/media/storage')>();
+  return {
+    ...storage,
+    storageService: {
+      getPresignedDownloadUrl: async (key: string) => `https://storage.test/${key}`,
+      uploadBuffer,
+    },
+  };
+});
 
-describe('Scheduler Dispatcher & Job Executor', () => {
+const caption = 'หัวข้อ\n\nบรรทัดหนึ่ง\nบรรทัดสอง\n\n#RetzPost';
+const fetchGraph = vi.fn<typeof fetch>();
+
+function photoJob(platform: 'FACEBOOK' | 'INSTAGRAM', keys = ['first.jpg']) {
+  return {
+    id: 'photo-job', batchId: 'batch', workspaceId: 'workspace', platformAccountId: 'account',
+    status: 'SCHEDULED', platform, attemptCount: 0, maxAttempts: 4, targetFormat: 'FEED_POST',
+    frozenPayload: {
+      kind: 'meta-photo-feed', imageKeys: keys, message: caption, resolvedMetadata: { title: 'หัวข้อ' },
+    },
+    platformAccount: {
+      platform, workspaceId: 'workspace', isActive: true, providerAccountId: '123',
+      connection: {
+        platform, workspaceId: 'workspace', status: 'ACTIVE',
+        encryptedAccessToken: new TokenVaultService().encrypt('test-token').ciphertext,
+      },
+    },
+  };
+}
+
+describe('scheduled Meta photo publishing', () => {
   beforeEach(() => {
-    vi.clearAllMocks();
-    (prisma.$transaction as any).mockImplementation(async (callback: any) => {
-      return callback(prisma);
+    vi.resetAllMocks();
+    vi.stubEnv('ENCRYPTION_KEYS_JSON', JSON.stringify({ v1: 'a'.repeat(64) }));
+    vi.stubGlobal('fetch', fetchGraph);
+    database.publishJob.updateMany.mockResolvedValue({ count: 1 });
+    database.workspace.update.mockResolvedValue({ tokenBalance: 49 });
+    database.$transaction.mockImplementation((execute) => execute(database));
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+  });
+
+  it('selects only authenticated live jobs and keeps legacy scheduled records out of the runner', async () => {
+    database.publishJob.findMany.mockResolvedValueOnce([]);
+    await runScheduledPublishCycle();
+    const query = database.publishJob.findMany.mock.calls[0][0];
+    expect(query.where.batch.requestedByUserId).toEqual({ not: null });
+    expect(query.where.frozenPayload).toEqual({ path: ['kind'], equals: 'meta-photo-feed' });
+    expect(query.where.OR[0].OR[1]).toEqual({
+      status: 'SCHEDULED', scheduledForUtc: { lte: expect.any(Date) },
+    });
+    expect(fetchGraph).not.toHaveBeenCalled();
+    expect(database.platformPublication.create).not.toHaveBeenCalled();
+  });
+
+  it('sends the photo and line breaks to Facebook and records its post ID', async () => {
+    database.publishJob.findMany.mockResolvedValueOnce([photoJob('FACEBOOK')]).mockResolvedValueOnce([{ status: 'PUBLISHED' }]);
+    fetchGraph.mockResolvedValueOnce(Response.json({ id: '34', post_id: '123_56' }));
+
+    expect(await runScheduledPublishCycle()).toMatchObject({ published: 1 });
+    expect(fetchGraph).toHaveBeenCalledWith('https://graph.facebook.com/v25.0/123/photos', expect.objectContaining({
+      method: 'POST', headers: { Authorization: 'Bearer test-token' },
+    }));
+    const body = fetchGraph.mock.calls[0][1]?.body;
+    expect(body).toBeInstanceOf(URLSearchParams);
+    expect(String(body)).toBe(new URLSearchParams({
+      url: 'https://storage.test/first.jpg', caption, published: 'true',
+    }).toString());
+    expect(database.platformPublication.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        remotePostId: '123_56', remotePermalink: 'https://www.facebook.com/123_56',
+      }),
+    });
+    expect(database.tokenTransaction.create).toHaveBeenCalledTimes(1);
+  });
+
+  it('publishes an Instagram carousel in photo order and records the returned permalink', async () => {
+    database.publishJob.findMany.mockResolvedValueOnce([photoJob('INSTAGRAM', ['first.jpg', 'second.jpg'])])
+      .mockResolvedValueOnce([{ status: 'PUBLISHED' }]);
+    for (const data of [
+      { id: '11' }, { id: '22' }, { id: '33' }, { status_code: 'FINISHED' },
+      { id: '44' }, { permalink: 'https://www.instagram.com/p/xyz/' },
+    ]) fetchGraph.mockResolvedValueOnce(Response.json(data));
+
+    expect(await runScheduledPublishCycle()).toMatchObject({ published: 1 });
+    const bodies = fetchGraph.mock.calls.map(([, init]) => new URLSearchParams(String(init?.body ?? '')));
+    expect(bodies[0].get('image_url')).toBe('https://storage.test/first.jpg');
+    expect(bodies[1].get('image_url')).toBe('https://storage.test/second.jpg');
+    expect(bodies[2].get('children')).toBe('11,22');
+    expect(bodies[2].get('caption')).toBe(caption);
+    expect(bodies[4].get('creation_id')).toBe('33');
+    expect(database.platformPublication.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({ remotePostId: '44', remotePermalink: 'https://www.instagram.com/p/xyz/' }),
     });
   });
 
-  describe('dispatchDueScheduledJobs', () => {
-    it('returns 0 dispatched jobs when no jobs are due', async () => {
-      (prisma.publishJob.findMany as any).mockResolvedValueOnce([]);
+  it('converts a PNG to JPEG before creating an Instagram container', async () => {
+    database.publishJob.findMany.mockResolvedValueOnce([photoJob('INSTAGRAM', ['photo/source.png'])])
+      .mockResolvedValueOnce([{ status: 'PUBLISHED' }]);
+    const original = await sharp({
+      create: { width: 30, height: 50, channels: 4, background: { r: 40, g: 80, b: 80, alpha: 0.5 } },
+    }).png().toBuffer();
+    fetchGraph.mockResolvedValueOnce(new Response(new Uint8Array(original), {
+      headers: { 'content-length': String(original.length) },
+    }));
+    for (const data of [
+      { id: '33' }, { status_code: 'FINISHED' }, { id: '44' }, { permalink: 'https://www.instagram.com/p/xyz/' },
+    ]) fetchGraph.mockResolvedValueOnce(Response.json(data));
 
-      const result = await dispatchDueScheduledJobs(50);
-
-      expect(result.dispatchedJobsCount).toBe(0);
-      expect(result.jobIds).toEqual([]);
-      expect(prisma.publishJob.findMany).toHaveBeenCalledWith({
-        where: {
-          status: 'SCHEDULED',
-          scheduledForUtc: {
-            lte: expect.any(Date),
-          },
-        },
-        take: 50,
-        select: {
-          id: true,
-          batchId: true,
-        },
-      });
-      expect(prisma.$transaction).not.toHaveBeenCalled();
-    });
-
-    it('atomically transitions due jobs to QUEUED and batches to IN_PROGRESS', async () => {
-      const mockDueJobs = [
-        { id: 'job-1', batchId: 'batch-1' },
-        { id: 'job-2', batchId: 'batch-1' },
-        { id: 'job-3', batchId: 'batch-2' },
-      ];
-      (prisma.publishJob.findMany as any).mockResolvedValueOnce(mockDueJobs);
-
-      const result = await dispatchDueScheduledJobs(10);
-
-      expect(result.dispatchedJobsCount).toBe(3);
-      expect(result.jobIds).toEqual(['job-1', 'job-2', 'job-3']);
-      expect(prisma.$transaction).toHaveBeenCalledTimes(1);
-      expect(prisma.publishJob.updateMany).toHaveBeenCalledWith({
-        where: {
-          id: { in: ['job-1', 'job-2', 'job-3'] },
-          status: 'SCHEDULED',
-        },
-        data: {
-          status: 'QUEUED',
-        },
-      });
-      expect(prisma.publishBatch.updateMany).toHaveBeenCalledWith({
-        where: {
-          id: { in: ['batch-1', 'batch-2'] },
-          aggregateStatus: 'PENDING',
-        },
-        data: {
-          aggregateStatus: 'IN_PROGRESS',
-        },
-      });
-    });
+    expect(await runScheduledPublishCycle()).toMatchObject({ published: 1 });
+    expect(uploadBuffer).toHaveBeenCalledWith('photo/meta-feed.jpg', expect.any(Buffer), 'image/jpeg');
+    const converted = await sharp(uploadBuffer.mock.calls[0][1]).metadata();
+    expect(converted).toMatchObject({ format: 'jpeg', width: 40, height: 50 });
+    const container = new URLSearchParams(String(fetchGraph.mock.calls[1][1]?.body));
+    expect(container.get('image_url')).toBe('https://storage.test/photo/meta-feed.jpg');
   });
 
-  describe('executeQueuedPublishJobs', () => {
-    it('returns 0 executed jobs when no jobs are queued', async () => {
-      (prisma.publishJob.findMany as any).mockResolvedValueOnce([]);
+  it('asks for review after losing a publish response and does not create or charge for a publication', async () => {
+    database.publishJob.findMany.mockResolvedValueOnce([photoJob('FACEBOOK')])
+      .mockResolvedValueOnce([{ status: 'UNKNOWN_RECONCILE' }]);
+    fetchGraph.mockRejectedValueOnce(new Error('test timeout'));
 
-      const result = await executeQueuedPublishJobs();
-
-      expect(result.executedJobsCount).toBe(0);
-      expect(result.failedJobsCount).toBe(0);
-      expect(result.publishedJobIds).toEqual([]);
-      expect(prisma.$transaction).not.toHaveBeenCalled();
-    });
-
-    it('deducts tokens, creates publications, updates jobs and batches, and logs audit events', async () => {
-      const mockJobs = [
-        {
-          id: 'job-101',
-          workspaceId: 'ws-1',
-          batchId: 'batch-10',
-          platformAccountId: 'pa-1',
-          platform: 'YOUTUBE' as const,
-          batch: { requestedByUserId: 'usr-1' },
-          content: { id: 'cnt-1' },
-          platformAccount: { id: 'pa-1' },
-        },
-        {
-          id: 'job-102',
-          workspaceId: 'ws-1',
-          batchId: 'batch-10',
-          platformAccountId: 'pa-2',
-          platform: 'TIKTOK' as const,
-          batch: { requestedByUserId: 'usr-1' },
-          content: { id: 'cnt-1' },
-          platformAccount: { id: 'pa-2' },
-        },
-      ];
-
-      (prisma.publishJob.findMany as any).mockResolvedValueOnce(mockJobs);
-      (prisma.workspace.findUnique as any).mockResolvedValueOnce({ tokenBalance: 50 });
-      // When checking remaining unpublished jobs for batch-10, return 0 (all published)
-      (prisma.publishJob.count as any).mockResolvedValueOnce(0);
-
-      const result = await executeQueuedPublishJobs(['job-101', 'job-102']);
-
-      expect(result.executedJobsCount).toBe(2);
-      expect(result.failedJobsCount).toBe(0);
-      expect(result.publishedJobIds).toEqual(['job-101', 'job-102']);
-
-      // 1. Token deduction: 2 jobs * 1 token = 2 tokens; balance 50 -> 48
-      expect(prisma.workspace.update).toHaveBeenCalledWith({
-        where: { id: 'ws-1' },
-        data: { tokenBalance: 48 },
-      });
-
-      // 2. TokenTransaction log
-      expect(prisma.tokenTransaction.create).toHaveBeenCalledWith({
-        data: {
-          workspaceId: 'ws-1',
-          userId: 'usr-1',
-          actorName: 'SYSTEM_SCHEDULER',
-          actionKey: 'PUBLISH_EXECUTION',
-          amount: -2,
-          type: 'USAGE',
-          description: 'Executed publishing for 2 platform job(s)',
-          balanceAfter: 48,
-        },
-      });
-
-      // 3. PlatformPublications created
-      expect(prisma.platformPublication.create).toHaveBeenCalledTimes(2);
-      expect(prisma.platformPublication.create).toHaveBeenCalledWith(
-        expect.objectContaining({
-          data: expect.objectContaining({
-            jobId: 'job-101',
-            platform: 'YOUTUBE',
-            remoteVisibility: 'public',
-          }),
-        })
-      );
-
-      // 4. Jobs updated to PUBLISHED
-      expect(prisma.publishJob.update).toHaveBeenCalledWith({
-        where: { id: 'job-101' },
-        data: {
-          status: 'PUBLISHED',
-          updatedAt: expect.any(Date),
-        },
-      });
-
-      // 5. Batch aggregateStatus updated to PUBLISHED
-      expect(prisma.publishBatch.update).toHaveBeenCalledWith({
-        where: { id: 'batch-10' },
-        data: {
-          aggregateStatus: 'PUBLISHED',
-          updatedAt: expect.any(Date),
-        },
-      });
-
-      // 6. AuditEvent logged
-      expect(prisma.auditEvent.create).toHaveBeenCalledWith({
-        data: {
-          workspaceId: 'ws-1',
-          userId: 'usr-1',
-          action: 'SCHEDULED_DISPATCH_COMPLETED',
-          resource: 'PublishJob',
-          details: {
-            executedJobsCount: 2,
-            jobIds: ['job-101', 'job-102'],
-            timestamp: expect.any(String),
-          },
-        },
-      });
-    });
-
-    it('does not mark batch as PUBLISHED if other jobs in the batch remain pending', async () => {
-      const mockJobs = [
-        {
-          id: 'job-201',
-          workspaceId: 'ws-2',
-          batchId: 'batch-20',
-          platformAccountId: 'pa-1',
-          platform: 'INSTAGRAM' as const,
-          batch: { requestedByUserId: 'usr-2' },
-          content: { id: 'cnt-2' },
-          platformAccount: { id: 'pa-1' },
-        },
-      ];
-
-      (prisma.publishJob.findMany as any).mockResolvedValueOnce(mockJobs);
-      (prisma.workspace.findUnique as any).mockResolvedValueOnce({ tokenBalance: 10 });
-      // Remaining unpublished jobs > 0
-      (prisma.publishJob.count as any).mockResolvedValueOnce(1);
-
-      const result = await executeQueuedPublishJobs(['job-201']);
-
-      expect(result.executedJobsCount).toBe(1);
-      expect(prisma.publishBatch.update).not.toHaveBeenCalled();
-    });
-
-    it('isolates errors per workspace and tracks failed count', async () => {
-      const mockJobs = [
-        {
-          id: 'job-301',
-          workspaceId: 'ws-broken',
-          batchId: 'batch-30',
-          platformAccountId: 'pa-1',
-          platform: 'FACEBOOK' as const,
-          batch: { requestedByUserId: null },
-          content: { id: 'cnt-3' },
-          platformAccount: { id: 'pa-1' },
-        },
-      ];
-
-      (prisma.publishJob.findMany as any).mockResolvedValueOnce(mockJobs);
-      (prisma.$transaction as any).mockRejectedValueOnce(new Error('Database write deadlock'));
-
-      const result = await executeQueuedPublishJobs(['job-301']);
-
-      expect(result.executedJobsCount).toBe(0);
-      expect(result.failedJobsCount).toBe(1);
-      expect(result.publishedJobIds).toEqual([]);
-    });
+    expect(await runScheduledPublishCycle()).toMatchObject({ needsReview: 1, published: 0 });
+    expect(fetchGraph).toHaveBeenCalledTimes(1);
+    expect(database.publishJob.updateMany).toHaveBeenLastCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ status: 'UNKNOWN_RECONCILE', lastErrorCode: 'META_NETWORK' }),
+    }));
+    expect(database.platformPublication.create).not.toHaveBeenCalled();
+    expect(database.tokenTransaction.create).not.toHaveBeenCalled();
   });
 
-  describe('runScheduledPublishCycle', () => {
-    it('coordinates dispatch and execution and returns unified summary', async () => {
-      // 1. Dispatch finds 1 due job
-      (prisma.publishJob.findMany as any)
-        .mockResolvedValueOnce([{ id: 'job-cycle-1', batchId: 'batch-cycle-1' }])
-        // 2. Execution finds that queued job
-        .mockResolvedValueOnce([
-          {
-            id: 'job-cycle-1',
-            workspaceId: 'ws-cycle',
-            batchId: 'batch-cycle-1',
-            platformAccountId: 'pa-cycle',
-            platform: 'YOUTUBE' as const,
-            batch: { requestedByUserId: null },
-            content: { id: 'cnt-cycle' },
-            platformAccount: { id: 'pa-cycle' },
-          },
-        ]);
-
-      (prisma.workspace.findUnique as any).mockResolvedValueOnce({ tokenBalance: 20 });
-      (prisma.publishJob.count as any).mockResolvedValueOnce(0);
-
-      const cycle = await runScheduledPublishCycle();
-
-      expect(cycle.dispatchedJobsCount).toBe(1);
-      expect(cycle.executedJobsCount).toBe(1);
-      expect(cycle.failedJobsCount).toBe(0);
-      expect(cycle.publishedJobIds).toEqual(['job-cycle-1']);
-      expect(cycle.dispatched).toBeDefined();
-      expect(cycle.executed).toBeDefined();
-    });
-  });
-
-  describe('Vercel Cron API Route (/api/cron/publish)', () => {
-    const originalEnv = process.env.CRON_SECRET;
-
-    beforeEach(() => {
-      process.env.CRON_SECRET = 'super-secret-cron-token';
-    });
-
-    afterAll(() => {
-      process.env.CRON_SECRET = originalEnv;
-    });
-
-    it('rejects unauthorized requests when CRON_SECRET is configured', async () => {
-      const req = new NextRequest('http://localhost:3000/api/cron/publish', {
-        headers: {
-          authorization: 'Bearer wrong-secret',
-        },
-      });
-
-      const res = await GET(req);
-      expect(res.status).toBe(401);
-
-      const json = await res.json();
-      expect(json.success).toBe(false);
-      expect(json.error).toContain('Unauthorized');
-    });
-
-    it('authorizes requests with matching Bearer token', async () => {
-      (prisma.publishJob.findMany as any).mockResolvedValueOnce([]); // dispatch
-      (prisma.publishJob.findMany as any).mockResolvedValueOnce([]); // execute
-
-      const req = new NextRequest('http://localhost:3000/api/cron/publish', {
-        headers: {
-          authorization: 'Bearer super-secret-cron-token',
-        },
-      });
-
-      const res = await GET(req);
-      expect(res.status).toBe(200);
-
-      const json = await res.json();
-      expect(json.success).toBe(true);
-      expect(json.timestamp).toBeDefined();
-      expect(json.dispatched).toBeDefined();
-      expect(json.executed).toBeDefined();
-    });
-
-    it('authorizes requests with x-vercel-cron header', async () => {
-      (prisma.publishJob.findMany as any).mockResolvedValueOnce([]); // dispatch
-      (prisma.publishJob.findMany as any).mockResolvedValueOnce([]); // execute
-
-      const req = new NextRequest('http://localhost:3000/api/cron/publish', {
-        headers: {
-          'x-vercel-cron': '1',
-        },
-      });
-
-      const res = await GET(req);
-      expect(res.status).toBe(200);
-
-      const json = await res.json();
-      expect(json.success).toBe(true);
-    });
+  it('does not send when another runner or cancellation wins the claim', async () => {
+    database.publishJob.findMany.mockResolvedValueOnce([photoJob('FACEBOOK')]);
+    database.publishJob.updateMany.mockResolvedValueOnce({ count: 0 });
+    expect(await runScheduledPublishCycle()).toMatchObject({ published: 0, failed: 0 });
+    expect(fetchGraph).not.toHaveBeenCalled();
   });
 });

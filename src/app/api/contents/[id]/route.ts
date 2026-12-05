@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { prisma } from '@/lib/prisma';
+import { getPublishingUser } from '@/modules/publishing/session';
 import { jsonWithBigInt } from '@/lib/json-with-bigint';
 
 export const dynamic = 'force-dynamic';
@@ -105,6 +106,9 @@ export async function PATCH(
     if (!existing) {
       return NextResponse.json({ error: 'Content not found' }, { status: 404 });
     }
+    if (!await getPublishingUser(req, existing.workspaceId)) {
+      return NextResponse.json({ error: 'Editing permission required.' }, { status: 403 });
+    }
 
     if (expectedVersion !== undefined && existing.version !== expectedVersion) {
       return NextResponse.json(
@@ -188,6 +192,9 @@ export async function DELETE(
 
     if (!existing) {
       return NextResponse.json({ error: 'Content not found' }, { status: 404 });
+    }
+    if (!await getPublishingUser(req, existing.workspaceId)) {
+      return NextResponse.json({ error: 'Editing permission required.' }, { status: 403 });
     }
 
     await prisma.content.delete({

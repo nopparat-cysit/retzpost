@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { prisma } from '@/lib/prisma';
+import { getPublishingUser } from '@/modules/publishing/session';
 import {
   storageService,
   MAX_VIDEO_SIZE_BYTES,
@@ -64,6 +65,10 @@ export async function POST(req: NextRequest) {
 
     const { workspaceId, filename, mimeType, sizeBytes } = parsed.data;
 
+    if (!await getPublishingUser(req, workspaceId)) {
+      return NextResponse.json({ error: 'Editing permission required.' }, { status: 403 });
+    }
+
     // Validate MIME type
     if (!storageService.isAllowedVideoMime(mimeType) && !storageService.isAllowedImageMime(mimeType)) {
       return NextResponse.json(
@@ -95,6 +100,7 @@ export async function POST(req: NextRequest) {
         id: assetId,
         workspaceId,
         storageKey,
+        mediaType: storageService.getMediaType(mimeType),
         originalFilename: filename,
         mimeType,
         sizeBytes: BigInt(sizeBytes),

@@ -5,13 +5,17 @@ import { GET as getContent } from './[id]/route';
 import { POST as createBatch } from '../publish-batches/route';
 
 const database = vi.hoisted(() => ({
-  content: { create: vi.fn(), findMany: vi.fn(), findUnique: vi.fn() },
+  content: { create: vi.fn(), findMany: vi.fn(), findUnique: vi.fn(), findFirst: vi.fn() },
   platformAccount: { findMany: vi.fn() },
-  publishBatch: { findUnique: vi.fn() },
+  publishBatch: { findUnique: vi.fn(), findUniqueOrThrow: vi.fn(), create: vi.fn() },
+  mediaAsset: { findFirst: vi.fn(), findMany: vi.fn() },
   $transaction: vi.fn(),
 }));
 
 vi.mock('@/lib/prisma', () => ({ prisma: database }));
+vi.mock('@/modules/publishing/session', () => ({
+  getPublishingUser: vi.fn(async () => ({ userId: 'authenticated-user' })),
+}));
 
 const workspaceId = 'b7e66874-dd62-4091-931a-8e850d404dc7';
 const assetId = '8772ab1e-d3f0-47fd-8a6a-02e73175a66e';
@@ -28,7 +32,10 @@ function post(path: string, body: object) {
 }
 
 describe('publishing API JSON responses', () => {
-  beforeEach(() => vi.resetAllMocks());
+  beforeEach(() => {
+    vi.clearAllMocks();
+    database.mediaAsset.findFirst.mockResolvedValue(asset);
+  });
 
   it('returns 201 and a content ID when the composer attaches an uploaded file', async () => {
     database.content.create.mockResolvedValue({ id: contentId, primaryAsset: asset });
@@ -82,7 +89,8 @@ describe('publishing API JSON responses', () => {
     const response = await createBatch(post('/api/publish-batches', {
       workspaceId,
       contentId,
-      targetAccountIds: [accountId],
+      targetPlacements: [{ accountId, format: 'feed' }],
+      photoAssetIds: [assetId],
     }));
 
     expect(response.status).toBe(200);
@@ -92,53 +100,40 @@ describe('publishing API JSON responses', () => {
     });
   });
 
-  it('returns a new publish batch with the attached media and its publication metrics', async () => {
+  it('saves an authenticated scheduled job with the validated photo key and original caption', async () => {
     const batchId = '8c22c32f-c660-4512-83e8-19bcfa0ab44e';
-    const transaction = {
-      publishBatch: {
-        create: vi.fn().mockResolvedValue({ id: batchId }),
-        findUnique: vi.fn().mockResolvedValue({
-          id: batchId,
-          jobs: [{ publication: { viewsCount: BigInt(15) } }],
-        }),
-      },
-      publishJob: { create: vi.fn().mockResolvedValue({ id: 'publish-job' }) },
-      platformPublication: { create: vi.fn() },
-      workspace: { update: vi.fn().mockResolvedValue({ tokenBalance: 49 }) },
-      tokenTransaction: { create: vi.fn() },
-      content: { update: vi.fn() },
-    };
-    database.$transaction.mockImplementation((run: (tx: typeof transaction) => Promise<unknown>) => run(transaction));
+    const storageKey = `workspaces/${workspaceId}/assets/${assetId}/source.png`;
     database.publishBatch.findUnique.mockResolvedValue(null);
-    database.content.findUnique.mockResolvedValue({
-      id: contentId,
-      workingTitle: 'Photo draft',
-      sharedTags: [],
-      editions: [],
-      primaryAsset: { ...asset, storageKey: 'photo.png', originalFilename: 'photo.png' },
+    database.publishBatch.findUniqueOrThrow.mockResolvedValue({ id: batchId, jobs: [{ status: 'SCHEDULED' }] });
+    database.publishBatch.create.mockResolvedValue({ id: batchId });
+    database.content.findFirst.mockResolvedValue({
+      id: contentId, workingTitle: 'Photo draft', sharedCaption: 'First\nSecond', sharedTags: ['#Test'],
     });
-    database.platformAccount.findMany.mockResolvedValue([{
-      id: accountId,
-      platform: 'FACEBOOK',
-      handle: 'test-page',
-      displayName: 'Test Page',
-    }]);
+    database.platformAccount.findMany.mockResolvedValue([{ id: accountId, platform: 'FACEBOOK' }]);
+    database.mediaAsset.findMany.mockResolvedValue([{ ...asset, mimeType: 'image/png', storageKey }]);
 
     const response = await createBatch(post('/api/publish-batches', {
       workspaceId,
       contentId,
-      targetAccountIds: [accountId],
+      targetPlacements: [{ accountId, format: 'feed' }],
+      photoAssetIds: [assetId],
+      mode: 'SCHEDULED',
+      scheduledForUtc: new Date(Date.now() + 600_000).toISOString(),
     }));
 
     expect(response.status).toBe(201);
-    expect(await response.json()).toEqual({
-      batch: { id: batchId, jobs: [{ publication: { viewsCount: 15 } }] },
-    });
-    expect(transaction.publishJob.create).toHaveBeenCalledWith({
+    expect(await response.json()).toEqual({ batch: { id: batchId, jobs: [{ status: 'SCHEDULED' }] } });
+    expect(database.publishBatch.create).toHaveBeenCalledWith({
       data: expect.objectContaining({
-        contentId,
-        frozenPayload: expect.objectContaining({ asset: expect.objectContaining({ sizeBytes: '2100000' }) }),
+        requestedByUserId: 'authenticated-user',
+        jobs: { create: [expect.objectContaining({
+          status: 'SCHEDULED',
+          frozenPayload: expect.objectContaining({
+            kind: 'meta-photo-feed', imageKeys: [storageKey], message: 'Photo draft\n\nFirst\nSecond\n\n#Test',
+          }),
+        })] },
       }),
+      select: { id: true },
     });
   });
 });

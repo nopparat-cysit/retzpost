@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
+import { getPublishingUser } from '@/modules/publishing/session';
 import { storageService } from '@/modules/media/storage';
 import { mediaProbeService } from '@/modules/media/probe';
 
@@ -20,6 +21,10 @@ export async function POST(
 
     if (!asset) {
       return NextResponse.json({ error: 'Asset not found' }, { status: 404 });
+    }
+
+    if (!await getPublishingUser(req, asset.workspaceId)) {
+      return NextResponse.json({ error: 'Editing permission required.' }, { status: 403 });
     }
 
     // Verify object actually exists in object storage

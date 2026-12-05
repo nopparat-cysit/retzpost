@@ -228,6 +228,8 @@ export const en: TranslationSchema = {
     scheduleLater: 'Schedule for Later',
     scheduleInvalid: 'Choose a valid publishing date and time in the scheduling controls.',
     scheduleInPast: 'Choose a publishing time in the future.',
+    metaPhotoFeedOnly: 'Choose Photos and Facebook or Instagram Feed destinations.',
+    metaPhotoFilesRequired: 'Finish uploading 1 to 10 photos before publishing.',
     publishing: 'Publishing...',
     publishSuccess: 'Successfully dispatched!',
     draftSaved: 'Draft saved successfully',
@@ -268,6 +270,8 @@ export const en: TranslationSchema = {
     emergencyRevoke: 'Emergency Recall',
     retryDispatch: 'Retry Dispatch',
     queueEmpty: 'Dispatch queue is clear',
+    reviewOutcome: 'Check the destination before publishing again',
+    legacySchedule: 'Re-create this post to use live publishing',
   },
   team: {
     pageTitle: 'Team Permissions & Token Allocation',

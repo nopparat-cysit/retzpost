@@ -682,6 +682,7 @@ export default function CreatePostPage() {
   const router = useRouter();
   const [realAccounts, setRealAccounts] = useState<DestinationAccount[]>([]);
   const [isPublishing, setIsPublishing] = useState<boolean>(false);
+  const publishingIntent = useRef<{ fingerprint: string; key: string } | null>(null);
   // Active Project Workspace Context
   const [activeWorkspaceId, setActiveWorkspaceId] = useState<string>(() => {
     if (typeof window !== 'undefined') {
@@ -1343,26 +1344,20 @@ export default function CreatePostPage() {
       return;
     }
 
-    const activeAccountIds = Array.from(
-      new Set(
-        Object.entries(placements)
-          .filter(([key, val]) => {
-            if (!val) return false;
-            const [accId, format] = key.split('_') as [string, 'feed' | 'story' | 'reel'];
-            const acc = workspaceChannels.find((a) => a.id === accId);
-            if (!acc) return false;
-            return getFormatValidation(format, acc).eligible;
-          })
-          .map(([key]) => key.split('_')[0])
-      )
-    );
+    const targetPlacements = Object.entries(placements).flatMap(([key, selected]) => {
+      if (!selected) return [];
+      const [accountId, format] = key.split('_') as [string, 'feed' | 'story' | 'reel'];
+      const account = workspaceChannels.find((channel) => channel.id === accountId);
+      if (!account || !getFormatValidation(format, account).eligible) return [];
+      return [{ accountId, format, platform: account.platform }];
+    });
 
-    if (activeAccountIds.length === 0) {
-      alert(
-        locale === 'th'
-          ? 'กรุณาเชื่อมต่อและเลือกช่องทางเผยแพร่ (เช่น YouTube) ในหน้า /accounts ก่อนเผยแพร่'
-          : 'Please connect and select a target channel (e.g. YouTube) in /accounts before publishing.'
-      );
+    if (
+      mediaMode !== 'PHOTOS' || !targetPlacements.length ||
+      targetPlacements.some(({ format, platform }) => format !== 'feed' ||
+        (platform !== 'FACEBOOK' && platform !== 'INSTAGRAM'))
+    ) {
+      alert(t('create.metaPhotoFeedOnly'));
       return;
     }
 
@@ -1391,26 +1386,42 @@ export default function CreatePostPage() {
       scheduledForUtc = scheduledUtc.toISOString();
     }
 
+    const photoAssetIds = images.map(({ id }) => id);
+    if (
+      !photoAssetIds.length || photoAssetIds.length > 10 ||
+      photoAssetIds.some((id) => !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id))
+    ) {
+      alert(t('create.metaPhotoFilesRequired'));
+      return;
+    }
+
+    const draft = {
+      workspaceId: targetWsId,
+      primaryAssetId: photoAssetIds[0],
+      workingTitle: workingTitle.trim(),
+      sharedCaption: sharedCaption.trim() || undefined,
+      sharedTags: sharedTags ? sharedTags.split(/[\s,]+/).filter(Boolean) : [],
+    };
+    const dispatch = {
+      workspaceId: targetWsId,
+      targetPlacements,
+      photoAssetIds,
+      mode: publishMode === 'NOW' ? 'PUBLISH_NOW' : 'SCHEDULED',
+      scheduledForUtc,
+    };
+    const fingerprint = JSON.stringify([draft, dispatch]);
+    const intent = publishingIntent.current?.fingerprint === fingerprint
+      ? publishingIntent.current
+      : { fingerprint, key: crypto.randomUUID() };
+    publishingIntent.current = intent;
+
     setIsPublishing(true);
     try {
-      const primaryAssetId =
-        (mediaMode === 'VIDEO' || mediaMode === 'VIDEO_LANDSCAPE') && videoAsset?.id && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(videoAsset.id)
-          ? videoAsset.id
-          : images.length > 0 && images[0]?.id && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(images[0].id)
-          ? images[0].id
-          : undefined;
-
       // 1. Create content draft
       const contentRes = await fetch('/api/contents', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          workspaceId: targetWsId,
-          primaryAssetId,
-          workingTitle: workingTitle.trim(),
-          sharedCaption: sharedCaption.trim() || undefined,
-          sharedTags: sharedTags ? sharedTags.split(',').map((t) => t.trim()).filter(Boolean) : [],
-        }),
+        body: JSON.stringify(draft),
       });
 
       if (!contentRes.ok) {
@@ -1424,13 +1435,7 @@ export default function CreatePostPage() {
       const batchRes = await fetch('/api/publish-batches', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          workspaceId: targetWsId,
-          contentId: content.id,
-          targetAccountIds: activeAccountIds,
-          mode: publishMode === 'NOW' ? 'PUBLISH_NOW' : 'SCHEDULED',
-          scheduledForUtc,
-        }),
+        body: JSON.stringify({ ...dispatch, contentId: content.id, idempotencyKey: intent.key }),
       });
 
       if (!batchRes.ok) {
@@ -1439,7 +1444,8 @@ export default function CreatePostPage() {
       }
 
       // 3. Navigate to queue
-      router.push('/publishing/queue');
+      publishingIntent.current = null;
+      router.push(`/publishing/queue?workspaceId=${encodeURIComponent(targetWsId)}`);
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err);
       alert(locale === 'th' ? `เกิดข้อผิดพลาดในการเผยแพร่: ${msg}` : `Dispatch error: ${msg}`);

@@ -1,265 +1,176 @@
+import type { BatchAggregateStatus, Platform, Prisma } from '@prisma/client';
 import { prisma } from '@/lib/prisma';
-import { Platform } from '@prisma/client';
+import { isMetaFeedPlatform, metaFeedPayload, publishMetaFeed } from '@/modules/publishing/meta-feed';
+import { MetaPublishError } from '@/providers/meta/graph';
 
-export interface DispatchResult {
-  dispatchedJobsCount: number;
-  jobIds: string[];
+const eligibleJob: Prisma.PublishJobWhereInput = {
+  batch: { requestedByUserId: { not: null }, aggregateStatus: { not: 'CANCELLED' } },
+  frozenPayload: { path: ['kind'], equals: 'meta-photo-feed' },
+};
+
+const connectionSelect = {
+  platform: true,
+  workspaceId: true,
+  providerAccountId: true,
+  isActive: true,
+  connection: {
+    select: { workspaceId: true, platform: true, status: true, encryptedAccessToken: true },
+  },
+} satisfies Prisma.PlatformAccountSelect;
+
+export async function refreshBatchStatus(tx: Prisma.TransactionClient, batchId: string) {
+  const jobs = await tx.publishJob.findMany({ where: { batchId }, select: { status: true } });
+  const statuses = jobs.map(({ status }) => status);
+  let aggregateStatus: BatchAggregateStatus;
+  if (statuses.every((status) => status === 'PUBLISHED')) aggregateStatus = 'PUBLISHED';
+  else if (statuses.every((status) => status === 'SCHEDULED')) aggregateStatus = 'PENDING';
+  else if (statuses.some((status) => status === 'SCHEDULED' || status === 'QUEUED' || status === 'PROCESSING')) {
+    aggregateStatus = 'IN_PROGRESS';
+  } else if (statuses.some((status) => status === 'PUBLISHED')) aggregateStatus = 'PARTIALLY_PUBLISHED';
+  else if (statuses.every((status) => status === 'CANCELLED')) aggregateStatus = 'CANCELLED';
+  else aggregateStatus = 'FAILED';
+  await tx.publishBatch.update({ where: { id: batchId }, data: { aggregateStatus } });
 }
 
-export interface ExecutionResult {
-  executedJobsCount: number;
-  failedJobsCount: number;
-  publishedJobIds: string[];
-}
+type Outcome =
+  | { status: 'PUBLISHED'; remotePostId: string; remotePermalink: string }
+  | { status: 'FAILED_FINAL' | 'FAILED_RETRYABLE' | 'UNKNOWN_RECONCILE'; code: string; message: string };
 
-export interface CycleResult {
-  dispatched: DispatchResult;
-  executed: ExecutionResult;
-  dispatchedJobsCount: number;
-  executedJobsCount: number;
-  failedJobsCount: number;
-  publishedJobIds: string[];
-}
-
-/**
- * Scans for scheduled publishing jobs that have reached their target execution instant.
- * Transitions them from SCHEDULED to QUEUED atomically.
- */
-export async function dispatchDueScheduledJobs(limit: number = 50): Promise<DispatchResult> {
-  const now = new Date();
-
-  // Find due jobs
-  const dueJobs = await prisma.publishJob.findMany({
-    where: {
-      status: 'SCHEDULED',
-      scheduledForUtc: {
-        lte: now,
-      },
-    },
-    take: limit,
-    select: {
-      id: true,
-      batchId: true,
-    },
-  });
-
-  if (dueJobs.length === 0) {
-    return { dispatchedJobsCount: 0, jobIds: [] };
-  }
-
-  const jobIds = dueJobs.map((j) => j.id);
-  const batchIds = Array.from(new Set(dueJobs.map((j) => j.batchId)));
-
-  // Atomic transition in database
-  await prisma.$transaction(async (tx) => {
-    // 1. Update jobs to QUEUED
-    await tx.publishJob.updateMany({
-      where: {
-        id: { in: jobIds },
-        status: 'SCHEDULED', // Guard against race conditions
-      },
-      data: {
-        status: 'QUEUED',
-      },
-    });
-
-    // 2. Update parent batches to IN_PROGRESS
-    await tx.publishBatch.updateMany({
-      where: {
-        id: { in: batchIds },
-        aggregateStatus: 'PENDING',
-      },
-      data: {
-        aggregateStatus: 'IN_PROGRESS',
-      },
-    });
-  });
-
+function failure(error: unknown, canRetry: boolean): Outcome {
+  const code = error instanceof MetaPublishError ? error.code : 'PUBLISH_PREPARATION_FAILED';
+  const uncertain = error instanceof MetaPublishError && error.outcomeUncertain;
+  const retryable = canRetry && ['META_NETWORK', 'META_MEDIA_PROCESSING_TIMEOUT', 'META_4', 'META_17', 'META_32', 'META_613'].includes(code);
   return {
-    dispatchedJobsCount: jobIds.length,
-    jobIds,
+    status: uncertain ? 'UNKNOWN_RECONCILE' : retryable ? 'FAILED_RETRYABLE' : 'FAILED_FINAL',
+    code,
+    message: uncertain
+      ? 'Meta did not confirm the result. Check the destination before publishing again.'
+      : code === 'META_190' || code === 'META_10' || code === 'META_200' || code === 'META_CONNECTION_CONFIGURATION'
+        ? 'Check publishing permissions or reconnect the Meta account.'
+        : 'The photo post could not be published. Check the image and the connected account.',
   };
 }
 
-/**
- * Executes queued publish jobs, deducts tokens per workspace, generates live simulated
- * publications, updates job/batch statuses, and logs audit events.
- */
-export async function executeQueuedPublishJobs(
-  jobIds?: string[],
-  limit: number = 50
-): Promise<ExecutionResult> {
-  // Query target QUEUED jobs
-  const targetJobs = await prisma.publishJob.findMany({
-    where: {
-      status: 'QUEUED',
-      ...(jobIds && jobIds.length > 0 ? { id: { in: jobIds } } : {}),
-    },
-    take: limit,
-    include: {
-      platformAccount: true,
-      content: true,
-      batch: true,
-    },
-  });
+async function saveOutcome(
+  job: { id: string; batchId: string; workspaceId: string; platformAccountId: string; platform: Platform },
+  outcome: Outcome,
+) {
+  return prisma.$transaction(async (tx) => {
+    // Serialize parent status updates when two destinations finish at the same time.
+    await tx.publishBatch.update({ where: { id: job.batchId }, data: { updatedAt: new Date() } });
+    const settled = await tx.publishJob.updateMany({
+      where: { id: job.id, status: 'PROCESSING' },
+      data: {
+        status: outcome.status,
+        lockedUntil: null,
+        lastErrorCode: outcome.status === 'PUBLISHED' ? null : outcome.code,
+        lastErrorSafeMessage: outcome.status === 'PUBLISHED' ? null : outcome.message,
+      },
+    });
+    if (settled.count === 0) return false;
 
-  if (targetJobs.length === 0) {
-    return {
-      executedJobsCount: 0,
-      failedJobsCount: 0,
-      publishedJobIds: [],
-    };
-  }
-
-  type TargetJob = (typeof targetJobs)[number];
-
-  // Group jobs by workspaceId for token deduction and transaction isolation
-  const workspaceMap = new Map<string, TargetJob[]>();
-  for (const job of targetJobs) {
-    const existing = workspaceMap.get(job.workspaceId) || [];
-    existing.push(job);
-    workspaceMap.set(job.workspaceId, existing);
-  }
-
-  let executedJobsCount = 0;
-  let failedJobsCount = 0;
-  const publishedJobIds: string[] = [];
-
-  const entries: [string, TargetJob[]][] = Array.from(workspaceMap.entries());
-  for (const [workspaceId, wsJobs] of entries) {
-    try {
-      await prisma.$transaction(async (tx) => {
-        const tokenCost = wsJobs.length * 1;
-
-        // 1. Fetch current workspace token balance and deduct tokens
-        const workspace = await tx.workspace.findUnique({
-          where: { id: workspaceId },
-          select: { tokenBalance: true },
-        });
-
-        const currentBalance = workspace?.tokenBalance ?? 50;
-        const newBalance = Math.max(0, currentBalance - tokenCost);
-
-        await tx.workspace.update({
-          where: { id: workspaceId },
-          data: {
-            tokenBalance: newBalance,
-          },
-        });
-
-        // 2. Log TokenTransaction
-        const requestedByUserId = wsJobs[0]?.batch?.requestedByUserId || null;
-        await tx.tokenTransaction.create({
-          data: {
-            workspaceId,
-            userId: requestedByUserId,
-            actorName: 'SYSTEM_SCHEDULER',
-            actionKey: 'PUBLISH_EXECUTION',
-            amount: -tokenCost,
-            type: 'USAGE',
-            description: `Executed publishing for ${wsJobs.length} platform job(s)`,
-            balanceAfter: newBalance,
-          },
-        });
-
-        // 3. Generate simulated publications & update jobs to PUBLISHED
-        const executionTime = new Date();
-        for (const job of wsJobs) {
-          const platformKey = job.platform.toLowerCase();
-          const randomSuffix = Math.random().toString(36).substring(2, 8);
-          const remotePostId = `${platformKey}_post_${Date.now()}_${randomSuffix}`;
-          const remotePermalink = `https://${platformKey}.com/post/${remotePostId}`;
-
-          await tx.platformPublication.create({
-            data: {
-              workspaceId: job.workspaceId,
-              jobId: job.id,
-              platformAccountId: job.platformAccountId,
-              platform: job.platform,
-              remotePostId,
-              remotePermalink,
-              remoteVisibility: 'public',
-              publishedAt: executionTime,
-            },
-          });
-
-          await tx.publishJob.update({
-            where: { id: job.id },
-            data: {
-              status: 'PUBLISHED',
-              updatedAt: executionTime,
-            },
-          });
-        }
-
-        // 4. If all jobs in a batch are published, update PublishBatch aggregateStatus
-        const batchIds: string[] = Array.from(new Set(wsJobs.map((j: TargetJob) => j.batchId)));
-        for (const batchId of batchIds) {
-          const remainingUnpublishedCount = await tx.publishJob.count({
-            where: {
-              batchId,
-              status: { not: 'PUBLISHED' },
-            },
-          });
-
-          if (remainingUnpublishedCount === 0) {
-            await tx.publishBatch.update({
-              where: { id: batchId },
-              data: {
-                aggregateStatus: 'PUBLISHED',
-                updatedAt: executionTime,
-              },
-            });
-          }
-        }
-
-        // 5. Log AuditEvent
-        await tx.auditEvent.create({
-          data: {
-            workspaceId,
-            userId: requestedByUserId,
-            action: 'SCHEDULED_DISPATCH_COMPLETED',
-            resource: 'PublishJob',
-            details: {
-              executedJobsCount: wsJobs.length,
-              jobIds: wsJobs.map((j: TargetJob) => j.id),
-              timestamp: executionTime.toISOString(),
-            },
-          },
-        });
+    if (outcome.status === 'PUBLISHED') {
+      await tx.platformPublication.create({
+        data: {
+          workspaceId: job.workspaceId,
+          jobId: job.id,
+          platformAccountId: job.platformAccountId,
+          platform: job.platform,
+          remotePostId: outcome.remotePostId,
+          remotePermalink: outcome.remotePermalink,
+        },
       });
-
-      executedJobsCount += wsJobs.length;
-      publishedJobIds.push(...wsJobs.map((j: TargetJob) => j.id));
-    } catch (error) {
-      console.error(`[Scheduler] Failed executing queued jobs for workspace ${workspaceId}:`, error);
-      failedJobsCount += wsJobs.length;
+      const workspace = await tx.workspace.update({
+        where: { id: job.workspaceId },
+        data: { tokenBalance: { decrement: 1 } },
+        select: { tokenBalance: true },
+      });
+      await tx.tokenTransaction.create({
+        data: {
+          workspaceId: job.workspaceId,
+          actorName: 'System / Publishing Engine',
+          actionKey: 'PUBLISH_DISPATCH',
+          amount: -1,
+          type: 'CONSUMPTION',
+          description: 'Published one Meta photo feed post',
+          balanceAfter: workspace.tokenBalance,
+        },
+      });
     }
-  }
-
-  return {
-    executedJobsCount,
-    failedJobsCount,
-    publishedJobIds,
-  };
+    await refreshBatchStatus(tx, job.batchId);
+    return true;
+  });
 }
 
-/**
- * Combines job dispatching and queued job execution in a single cycle.
- */
-export async function runScheduledPublishCycle(limit: number = 50): Promise<CycleResult> {
-  const dispatchResult = await dispatchDueScheduledJobs(limit);
-
-  // If newly dispatched jobs exist, process them; otherwise process any existing queued jobs up to limit
-  const targetJobIds = dispatchResult.jobIds.length > 0 ? dispatchResult.jobIds : undefined;
-  const executionResult = await executeQueuedPublishJobs(targetJobIds, limit);
-
-  return {
-    dispatched: dispatchResult,
-    executed: executionResult,
-    dispatchedJobsCount: dispatchResult.dispatchedJobsCount,
-    executedJobsCount: executionResult.executedJobsCount,
-    failedJobsCount: executionResult.failedJobsCount,
-    publishedJobIds: executionResult.publishedJobIds,
+export async function runScheduledPublishCycle({ batchId }: { batchId?: string } = {}) {
+  const now = new Date();
+  const ready: Prisma.PublishJobWhereInput = {
+    OR: [{ status: 'QUEUED' }, { status: 'SCHEDULED', scheduledForUtc: { lte: now } }],
   };
+  const jobs = await prisma.publishJob.findMany({
+    where: {
+      ...eligibleJob,
+      ...(batchId ? { batchId } : {}),
+      OR: [ready, { status: 'PROCESSING', lockedUntil: { lte: now } }],
+    },
+    take: 6,
+    orderBy: [{ scheduledForUtc: { sort: 'asc', nulls: 'first' } }, { createdAt: 'asc' }],
+    include: { platformAccount: { select: connectionSelect } },
+  });
+
+  const results = await Promise.allSettled(jobs.map(async (job) => {
+    if (job.status === 'PROCESSING') {
+      await saveOutcome(job, {
+        status: 'UNKNOWN_RECONCILE',
+        code: 'PUBLISH_INTERRUPTED',
+        message: 'The previous attempt was interrupted. Check the destination before publishing again.',
+      });
+      return null;
+    }
+
+    const claimed = await prisma.publishJob.updateMany({
+      where: { id: job.id, ...eligibleJob, ...ready, attemptCount: { lt: job.maxAttempts } },
+      data: {
+        status: 'PROCESSING',
+        attemptCount: { increment: 1 },
+        lockedUntil: new Date(now.getTime() + 5 * 60_000),
+      },
+    });
+    if (claimed.count === 0) return null;
+
+    let outcome: Outcome;
+    try {
+      const account = job.platformAccount;
+      const connection = account.connection;
+      const payload = metaFeedPayload.safeParse(job.frozenPayload);
+      if (
+        !payload.success || !isMetaFeedPlatform(job.platform) || job.targetFormat !== 'FEED_POST' ||
+        account.workspaceId !== job.workspaceId || account.platform !== job.platform || !account.isActive ||
+        connection.workspaceId !== job.workspaceId || connection.platform !== job.platform ||
+        (connection.status !== 'ACTIVE' && connection.status !== 'EXPIRING')
+      ) throw new MetaPublishError('META_CONNECTION_CONFIGURATION');
+
+      const publication = await publishMetaFeed({
+        platform: job.platform,
+        destinationId: account.providerAccountId,
+        ciphertext: connection.encryptedAccessToken,
+        payload: payload.data,
+      });
+      outcome = { status: 'PUBLISHED', ...publication };
+    } catch (error) {
+      outcome = failure(error, job.attemptCount + 1 < job.maxAttempts);
+    }
+
+    const saved = await saveOutcome(job, outcome);
+    return saved ? outcome.status : null;
+  }));
+
+  const counts = { published: 0, failed: 0, needsReview: 0, persistenceErrors: 0 };
+  for (const result of results) {
+    if (result.status === 'rejected') counts.persistenceErrors++;
+    else if (result.value === 'PUBLISHED') counts.published++;
+    else if (result.value === 'FAILED_FINAL' || result.value === 'FAILED_RETRYABLE') counts.failed++;
+    else if (result.value === 'UNKNOWN_RECONCILE') counts.needsReview++;
+  }
+  return counts;
 }

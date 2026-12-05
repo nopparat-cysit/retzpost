@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
-import { storageService } from '@/modules/media/storage';
-
+import { getPublishingUser } from '@/modules/publishing/session';
+import { metaFeedJpegKey, storageService } from '@/modules/media/storage';
 export const dynamic = 'force-dynamic';
 
 export async function GET(
@@ -69,10 +69,19 @@ export async function DELETE(
       return NextResponse.json({ error: 'Asset not found' }, { status: 404 });
     }
 
+    if (!await getPublishingUser(req, asset.workspaceId)) {
+      return NextResponse.json({ error: 'Editing permission required.' }, { status: 403 });
+    }
+
     // Delete source video and poster from object storage
     await storageService.deleteObject(asset.storageKey).catch(() => {});
     if (asset.posterStorageKey) {
       await storageService.deleteObject(asset.posterStorageKey).catch(() => {});
+    }
+
+    if (asset.mimeType === 'image/png' || asset.mimeType === 'image/webp') {
+      const derivative = metaFeedJpegKey(asset.storageKey);
+      if (derivative !== asset.storageKey) await storageService.deleteObject(derivative).catch(() => {});
     }
 
     // Remove from database

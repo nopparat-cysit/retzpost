@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { prisma } from '@/lib/prisma';
+import { getPublishingUser } from '@/modules/publishing/session';
 import { jsonWithBigInt } from '@/lib/json-with-bigint';
 
 export const dynamic = 'force-dynamic';
@@ -81,6 +82,13 @@ export async function POST(req: NextRequest) {
     }
 
     const { workspaceId, primaryAssetId, workingTitle, sharedCaption, sharedDescription, sharedTags } = parsed.data;
+
+    if (!await getPublishingUser(req, workspaceId)) {
+      return NextResponse.json({ error: 'Editing permission required.' }, { status: 403 });
+    }
+    if (primaryAssetId && !await prisma.mediaAsset.findFirst({
+      where: { id: primaryAssetId, workspaceId }, select: { id: true },
+    })) return NextResponse.json({ error: 'Asset not found.' }, { status: 404 });
 
     const content = await prisma.content.create({
       data: {

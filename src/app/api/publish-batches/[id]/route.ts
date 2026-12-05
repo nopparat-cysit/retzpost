@@ -1,5 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
+import { getPublishingUser } from '@/modules/publishing/session';
+import { refreshBatchStatus, runScheduledPublishCycle } from '@/modules/scheduler/dispatcher';
+import { z } from 'zod';
 import { jsonWithBigInt } from '@/lib/json-with-bigint';
 import { resolveEmergencyDeleteAction } from '@/modules/publishing/platform-capabilities';
 
@@ -72,6 +75,10 @@ export async function DELETE(
       return NextResponse.json({ error: 'Publish batch not found' }, { status: 404 });
     }
 
+    if (!await getPublishingUser(req, batch.workspaceId)) {
+      return NextResponse.json({ error: 'Publishing permission required.' }, { status: 403 });
+    }
+
     // 1. Identify jobs that have already been published
     const publishedJobs = batch.jobs.filter(
       (job) => job.status === 'PUBLISHED' || batch.aggregateStatus === 'PUBLISHED'
@@ -96,29 +103,13 @@ export async function DELETE(
       };
     });
 
-    const nonPublishedJobs = batch.jobs.filter((j) => j.status !== 'PUBLISHED');
-
-    // 3. Atomically cancel non-published jobs and log audit event
-    await prisma.$transaction(
-      async (tx) => {
-        // Mark batch as CANCELLED
-        await tx.publishBatch.update({
-          where: { id: batchId },
-          data: { aggregateStatus: 'CANCELLED' },
+    const cancelledJobsCount = await prisma.$transaction(async (tx) => {
+        await tx.publishBatch.update({ where: { id: batchId }, data: { updatedAt: new Date() } });
+        const cancelled = await tx.publishJob.updateMany({
+          where: { batchId, status: { in: ['SCHEDULED', 'QUEUED', 'FAILED_RETRYABLE'] } },
+          data: { status: 'CANCELLED' },
         });
-
-        // Mark non-published jobs as CANCELLED
-        if (nonPublishedJobs.length > 0) {
-          await tx.publishJob.updateMany({
-            where: {
-              batchId,
-              status: { not: 'PUBLISHED' },
-            },
-            data: {
-              status: 'CANCELLED',
-            },
-          });
-        }
+        await refreshBatchStatus(tx, batchId);
 
         // Log audit event with revocation forensics
         await tx.auditEvent.create({
@@ -129,13 +120,14 @@ export async function DELETE(
             details: {
               revokedAt: new Date().toISOString(),
               batchId: batch.id,
-              cancelledJobsCount: nonPublishedJobs.length,
+              cancelledJobsCount: cancelled.count,
               publishedJobsCount: publishedJobs.length,
               emergencyActions,
               reason: 'Emergency dispatch revocation by operator',
             },
           },
         });
+        return cancelled.count;
       },
       { maxWait: 15000, timeout: 30000 }
     );
@@ -143,7 +135,7 @@ export async function DELETE(
     return NextResponse.json({
       success: true,
       message: 'Batch successfully revoked',
-      cancelledJobsCount: nonPublishedJobs.length,
+      cancelledJobsCount,
       publishedJobsCount: publishedJobs.length,
       emergencyActions,
     });
@@ -153,74 +145,33 @@ export async function DELETE(
   }
 }
 
-/**
- * POST: Retry Action
- * Resets failed jobs to QUEUED and updates batch aggregateStatus to IN_PROGRESS.
- */
-export async function POST(
-  req: NextRequest,
-  { params }: { params: { id: string } }
-) {
-  const batchId = params.id;
+export const maxDuration = 120;
 
+export async function POST(req: NextRequest, { params }: { params: { id: string } }) {
   try {
-    let specificJobId: string | undefined;
-    try {
-      const body = await req.json();
-      specificJobId = body.jobId;
-    } catch {
-      // Body is optional
-    }
+    const input = z.object({ jobId: z.string().uuid() }).safeParse(await req.json().catch(() => null));
+    if (!input.success) return NextResponse.json({ error: 'Select a publish job.' }, { status: 400 });
 
-    const batch = await prisma.publishBatch.findUnique({
-      where: { id: batchId },
-      include: { jobs: true },
+    const job = await prisma.publishJob.findFirst({
+      where: { id: input.data.jobId, batchId: params.id },
+      include: { batch: { select: { workspaceId: true, requestedByUserId: true } } },
     });
-
-    if (!batch) {
-      return NextResponse.json({ error: 'Publish batch not found' }, { status: 404 });
+    if (!job) return NextResponse.json({ error: 'Publish job not found.' }, { status: 404 });
+    if (!await getPublishingUser(req, job.batch.workspaceId)) {
+      return NextResponse.json({ error: 'Publishing permission required.' }, { status: 403 });
     }
-
-    const updated = await prisma.$transaction(
-      async (tx) => {
-        // Reset failed jobs to QUEUED
-        await tx.publishJob.updateMany({
-          where: {
-            batchId,
-            ...(specificJobId ? { id: specificJobId } : { status: { in: ['FAILED_RETRYABLE', 'FAILED_FINAL'] } }),
-          },
-          data: {
-            status: 'QUEUED',
-            attemptCount: { increment: 1 },
-            lastErrorCode: null,
-            lastErrorSafeMessage: null,
-          },
-        });
-
-        // Update batch aggregate status
-        await tx.publishBatch.update({
-          where: { id: batchId },
-          data: { aggregateStatus: 'IN_PROGRESS' },
-        });
-
-        return tx.publishBatch.findUnique({
-          where: { id: batchId },
-          include: {
-            jobs: {
-              include: {
-                platformAccount: true,
-                publication: true,
-              },
-            },
-          },
-        });
+    const reset = await prisma.publishJob.updateMany({
+      where: {
+        id: job.id, status: 'FAILED_RETRYABLE', attemptCount: { lt: job.maxAttempts },
+        batch: { requestedByUserId: { not: null }, aggregateStatus: { not: 'CANCELLED' } },
+        frozenPayload: { path: ['kind'], equals: 'meta-photo-feed' },
       },
-      { maxWait: 15000, timeout: 30000 }
-    );
-
-    return jsonWithBigInt({ batch: updated, success: true });
-  } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : String(err);
-    return NextResponse.json({ error: 'Failed to retry publish batch', message }, { status: 500 });
+      data: { status: 'QUEUED', lastErrorCode: null, lastErrorSafeMessage: null },
+    });
+    if (!reset.count) return NextResponse.json({ error: 'This job cannot be retried.' }, { status: 409 });
+    await runScheduledPublishCycle({ batchId: job.batchId });
+    return NextResponse.json({ success: true });
+  } catch {
+    return NextResponse.json({ error: 'Failed to retry publish job.' }, { status: 500 });
   }
 }

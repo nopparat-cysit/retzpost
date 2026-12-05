@@ -1,89 +1,46 @@
+import { z } from 'zod';
+import { META_GRAPH_BASE, MetaPublishError, metaGraphRequest } from '@/providers/meta/graph';
+
+const mediaResult = z.object({ id: z.string().min(1) });
+const statusResult = z.object({ status_code: z.string() });
+const permalinkResult = z.object({ permalink: z.string().url() });
+
 export interface InstagramPublishResult {
   mediaId: string;
-  permalink: string;
+  permalink: string | null;
 }
 
 export class InstagramProvider {
-  /**
-   * Publishes a single photo post to Instagram Feed.
-   */
-  public async publishSinglePhoto(
-    igUserId: string,
-    accessToken: string,
-    imageUrl: string,
-    caption?: string
-  ): Promise<InstagramPublishResult> {
-    // 1. Create Media Container
-    const containerUrl = `https://graph.facebook.com/v20.0/${igUserId}/media`;
-    const containerParams = new URLSearchParams({
-      image_url: imageUrl,
-      caption: caption || '',
-      access_token: accessToken,
-    });
-
-    const containerRes = await fetch(`${containerUrl}?${containerParams.toString()}`, { method: 'POST' });
-    const containerData = await containerRes.json();
-
-    if (containerData.error) {
-      throw new Error(`IG Container creation failed: ${containerData.error.message}`);
-    }
-
-    const containerId = containerData.id;
-
-    // 2. Publish Container
-    return this.publishContainer(igUserId, accessToken, containerId);
+  public async publishSinglePhoto(igUserId: string, token: string, imageUrl: string, caption = '') {
+    const container = await this.createContainer(igUserId, token, { image_url: imageUrl, caption });
+    return this.publishPhotoContainer(igUserId, token, container);
   }
 
-  /**
-   * Publishes a multi-image Carousel album (up to 10 images) to Instagram Feed.
-   */
-  public async publishCarousel(
-    igUserId: string,
-    accessToken: string,
-    imageUrls: string[],
-    caption?: string
-  ): Promise<InstagramPublishResult> {
-    if (imageUrls.length < 2 || imageUrls.length > 10) {
-      throw new Error(`Instagram Carousel requires between 2 and 10 images. Received ${imageUrls.length}.`);
+  public async publishCarousel(igUserId: string, token: string, imageUrls: string[], caption = '') {
+    if (imageUrls.length < 2 || imageUrls.length > 10) throw new MetaPublishError('META_CAROUSEL_IMAGE_COUNT');
+    const children: string[] = [];
+    for (const imageUrl of imageUrls) {
+      children.push(await this.createContainer(igUserId, token, { image_url: imageUrl, is_carousel_item: 'true' }));
     }
-
-    // 1. Create container for each carousel item
-    const itemContainerIds: string[] = [];
-    for (const url of imageUrls) {
-      const itemParams = new URLSearchParams({
-        image_url: url,
-        is_carousel_item: 'true',
-        access_token: accessToken,
-      });
-
-      const res = await fetch(`https://graph.facebook.com/v20.0/${igUserId}/media?${itemParams.toString()}`, {
-        method: 'POST',
-      });
-      const data = await res.json();
-      if (data.error) {
-        throw new Error(`IG Carousel item container failed: ${data.error.message}`);
-      }
-      itemContainerIds.push(data.id);
-    }
-
-    // 2. Create the parent Carousel container
-    const carouselParams = new URLSearchParams({
-      media_type: 'CAROUSEL',
-      children: itemContainerIds.join(','),
-      caption: caption || '',
-      access_token: accessToken,
+    const container = await this.createContainer(igUserId, token, {
+      media_type: 'CAROUSEL', children: children.join(','), caption,
     });
+    return this.publishPhotoContainer(igUserId, token, container);
+  }
 
-    const carouselRes = await fetch(`https://graph.facebook.com/v20.0/${igUserId}/media?${carouselParams.toString()}`, {
-      method: 'POST',
-    });
-    const carouselData = await carouselRes.json();
-    if (carouselData.error) {
-      throw new Error(`IG Parent Carousel creation failed: ${carouselData.error.message}`);
+  private async createContainer(igUserId: string, token: string, params: Record<string, string>) {
+    const { id } = await metaGraphRequest(`${igUserId}/media`, token, mediaResult, new URLSearchParams(params));
+    return id;
+  }
+
+  private async publishPhotoContainer(igUserId: string, token: string, containerId: string) {
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const { status_code: status } = await metaGraphRequest(`${containerId}?fields=status_code`, token, statusResult);
+      if (status === 'FINISHED') return this.publishContainer(igUserId, token, containerId);
+      if (status !== 'IN_PROGRESS') throw new MetaPublishError('META_MEDIA_PROCESSING_FAILED');
+      if (attempt < 4) await new Promise((resolve) => setTimeout(resolve, 2_000));
     }
-
-    // 3. Publish Carousel
-    return this.publishContainer(igUserId, accessToken, carouselData.id);
+    throw new MetaPublishError('META_MEDIA_PROCESSING_TIMEOUT');
   }
 
   /**
@@ -103,7 +60,7 @@ export class InstagramProvider {
     });
 
     // 1. Create Story Container
-    const res = await fetch(`https://graph.facebook.com/v20.0/${igUserId}/media?${params.toString()}`, {
+    const res = await fetch(`${META_GRAPH_BASE}/${igUserId}/media?${params.toString()}`, {
       method: 'POST',
     });
     const data = await res.json();
@@ -137,7 +94,7 @@ export class InstagramProvider {
       access_token: accessToken,
     });
 
-    const res = await fetch(`https://graph.facebook.com/v20.0/${igUserId}/media?${params.toString()}`, {
+    const res = await fetch(`${META_GRAPH_BASE}/${igUserId}/media?${params.toString()}`, {
       method: 'POST',
     });
     const data = await res.json();
@@ -155,28 +112,13 @@ export class InstagramProvider {
     accessToken: string,
     containerId: string
   ): Promise<InstagramPublishResult> {
-    const publishUrl = `https://graph.facebook.com/v20.0/${igUserId}/media_publish`;
-    const res = await fetch(publishUrl, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-      body: new URLSearchParams({
-        creation_id: containerId,
-        access_token: accessToken,
-      }),
-    });
-
-    const data = await res.json();
-    if (data.error) {
-      throw new Error(`IG Media publish failed: ${data.error.message}`);
-    }
-
-    const mediaId = data.id;
-    return {
-      mediaId,
-      permalink: `https://www.instagram.com/p/${mediaId}/`,
-    };
+    const { id } = await metaGraphRequest(
+      `${igUserId}/media_publish`, accessToken, mediaResult,
+      new URLSearchParams({ creation_id: containerId }), true,
+    );
+    const details = await metaGraphRequest(`${id}?fields=permalink`, accessToken, permalinkResult).catch(() => null);
+    return { mediaId: id, permalink: details?.permalink ?? null };
   }
-
   private async waitForContainerReady(
     containerId: string,
     accessToken: string,
@@ -185,7 +127,7 @@ export class InstagramProvider {
     const startTime = Date.now();
     while (Date.now() - startTime < maxWaitSec * 1000) {
       const res = await fetch(
-        `https://graph.facebook.com/v20.0/${containerId}?fields=status_code&access_token=${accessToken}`
+        `${META_GRAPH_BASE}/${containerId}?fields=status_code&access_token=${accessToken}`
       );
       const data = await res.json();
 

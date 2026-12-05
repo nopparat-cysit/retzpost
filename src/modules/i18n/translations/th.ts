@@ -228,6 +228,8 @@ export const th: TranslationSchema = {
     scheduleLater: 'ตั้งเวลาล่วงหน้า',
     scheduleInvalid: 'กรุณาเลือกวันที่และเวลาที่ถูกต้องในส่วนตั้งเวลาเผยแพร่',
     scheduleInPast: 'กรุณาเลือกเวลาเผยแพร่ที่ยังมาไม่ถึง',
+    metaPhotoFeedOnly: 'เลือกโหมดรูปภาพและปลายทาง Facebook หรือ Instagram Feed',
+    metaPhotoFilesRequired: 'อัปโหลดรูปให้เสร็จ 1 ถึง 10 รูปก่อนเผยแพร่',
     publishing: 'กำลังเผยแพร่...',
     publishSuccess: 'เผยแพร่สำเร็จเรียบร้อย!',
     draftSaved: 'บันทึกร่างต้นฉบับแล้ว',
@@ -268,6 +270,8 @@ export const th: TranslationSchema = {
     emergencyRevoke: 'ดึงโพสต์กลับฉุกเฉิน',
     retryDispatch: 'ลองใหม่อีกครั้ง',
     queueEmpty: 'ไม่มีรายการค้างในสายพาน',
+    reviewOutcome: 'ตรวจโพสต์ที่ปลายทางก่อนลองเผยแพร่อีกครั้ง',
+    legacySchedule: 'สร้างโพสต์นี้ใหม่เพื่อเผยแพร่จริง',
   },
   team: {
     pageTitle: 'สิทธิ์ทีมงานและโควตาเหรียญ',
