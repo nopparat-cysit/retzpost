@@ -1,19 +1,31 @@
-import crypto from 'crypto';
+import { z } from 'zod';
 
-export const TIKTOK_OAUTH_SCOPES = [
-  'user.info.basic',
-  'video.publish', // Direct post to public (requires app approval)
-  'video.upload',  // Upload to inbox fallback
-] as const;
+export const TIKTOK_OAUTH_SCOPES = ['user.info.basic'] as const;
 
-export interface TikTokTokenResponse {
-  open_id: string;
-  access_token: string;
-  refresh_token: string;
-  expires_in: number;
-  refresh_expires_in: number;
-  scope: string;
-  token_type: string;
+const tokenResponse = z.object({
+  open_id: z.string().min(1),
+  access_token: z.string().min(1),
+  refresh_token: z.string().min(1),
+  expires_in: z.number().int().positive(),
+  refresh_expires_in: z.number().int().positive(),
+  scope: z.string(),
+  token_type: z.string(),
+});
+const basicProfileResponse = z.object({
+  error: z.object({ code: z.literal('ok') }),
+  data: z.object({ user: z.object({
+    open_id: z.string().min(1),
+    display_name: z.string().min(1),
+    avatar_url: z.string().url().optional(),
+  }) }),
+});
+
+export type TikTokTokenResponse = z.infer<typeof tokenResponse>;
+
+export class TikTokOAuthError extends Error {
+  constructor(readonly code: string) {
+    super('TikTok OAuth request failed');
+  }
 }
 
 export interface TikTokCreatorInfo {
@@ -28,88 +40,69 @@ export interface TikTokCreatorInfo {
 }
 
 export class TikTokOAuthHelper {
-  private clientKey: string;
-  private clientSecret: string;
-  private redirectUri: string;
+  private clientKey = process.env.TIKTOK_CLIENT_KEY?.trim() ?? '';
+  private clientSecret = process.env.TIKTOK_CLIENT_SECRET?.trim() ?? '';
+  private redirectUri = process.env.TIKTOK_REDIRECT_URI?.trim() ?? '';
 
-  constructor() {
-    this.clientKey = process.env.TIKTOK_CLIENT_KEY || '';
-    this.clientSecret = process.env.TIKTOK_CLIENT_SECRET || '';
-    this.redirectUri = process.env.TIKTOK_REDIRECT_URI || 'http://localhost:3000/api/connections/tiktok/callback';
+  get isConfigured() {
+    if (!this.clientKey || !this.clientSecret) return false;
+    try {
+      const route = new URL(this.redirectUri);
+      return route.protocol === 'https:' && route.pathname === '/api/connections/tiktok/callback' && !route.search && !route.hash;
+    } catch {
+      return false;
+    }
   }
 
-  /**
-   * Generates TikTok OAuth authorization URL with PKCE (code_challenge S256).
-   */
-  public generateAuthUrl(state: string, codeChallenge: string): string {
-    const params = new URLSearchParams({
+  public generateAuthUrl(state: string) {
+    const url = new URL('https://www.tiktok.com/v2/auth/authorize/');
+    url.search = new URLSearchParams({
       client_key: this.clientKey,
       response_type: 'code',
       scope: TIKTOK_OAUTH_SCOPES.join(','),
       redirect_uri: this.redirectUri,
       state,
-      code_challenge: codeChallenge,
-      code_challenge_method: 'S256',
-    });
-
-    return `https://www.tiktok.com/v2/auth/authorize/?${params.toString()}`;
+    }).toString();
+    return url.toString();
   }
 
-  /**
-   * Exchanges code for TikTok access and refresh tokens.
-   */
-  public async exchangeCode(code: string, codeVerifier: string): Promise<TikTokTokenResponse> {
-    const url = 'https://open.tiktokapis.com/v2/oauth/token/';
-
-    const response = await fetch(url, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/x-www-form-urlencoded',
-        'Cache-Control': 'no-cache',
-      },
-      body: new URLSearchParams({
-        client_key: this.clientKey,
-        client_secret: this.clientSecret,
-        code,
-        grant_type: 'authorization_code',
-        redirect_uri: this.redirectUri,
-        code_verifier: codeVerifier,
-      }),
-    });
-
-    const data = await response.json();
-    if (data.error || !data.data) {
-      throw new Error(`TikTok token exchange failed: ${data.error_description || data.message || JSON.stringify(data)}`);
-    }
-
-    return data.data;
+  public exchangeCode(code: string) {
+    return this.requestToken({ code, grant_type: 'authorization_code', redirect_uri: this.redirectUri });
   }
 
-  /**
-   * Refreshes an expired TikTok access token using the refresh token.
-   */
-  public async refreshAccessToken(refreshToken: string): Promise<TikTokTokenResponse> {
-    const url = 'https://open.tiktokapis.com/v2/oauth/token/';
+  public refreshAccessToken(refreshToken: string) {
+    return this.requestToken({ refresh_token: refreshToken, grant_type: 'refresh_token' });
+  }
 
-    const response = await fetch(url, {
+  private async requestToken(fields: Record<string, string>) {
+    const response = await fetch('https://open.tiktokapis.com/v2/oauth/token/', {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/x-www-form-urlencoded',
-      },
-      body: new URLSearchParams({
-        client_key: this.clientKey,
-        client_secret: this.clientSecret,
-        grant_type: 'refresh_token',
-        refresh_token: refreshToken,
-      }),
+      cache: 'no-store',
+      redirect: 'error',
+      signal: AbortSignal.timeout(10_000),
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ ...fields, client_key: this.clientKey, client_secret: this.clientSecret }),
     });
-
-    const data = await response.json();
-    if (data.error || !data.data) {
-      throw new Error(`TikTok token refresh failed: ${data.error_description || data.message}`);
+    const data: unknown = await response.json().catch(() => null);
+    const parsed = tokenResponse.safeParse(data);
+    if (!response.ok || !parsed.success) {
+      const failure = z.object({ error: z.string().regex(/^[a-z0-9_]{1,64}$/) }).safeParse(data);
+      throw new TikTokOAuthError(failure.success ? failure.data.error : 'token_response_invalid');
     }
+    return parsed.data;
+  }
 
-    return data.data;
+  public async getBasicProfile(accessToken: string) {
+    const response = await fetch('https://open.tiktokapis.com/v2/user/info/?fields=open_id,display_name,avatar_url', {
+      headers: { Authorization: `Bearer ${accessToken}` },
+      cache: 'no-store',
+      redirect: 'error',
+      signal: AbortSignal.timeout(10_000),
+    });
+    const data: unknown = await response.json().catch(() => null);
+    const parsed = basicProfileResponse.safeParse(data);
+    if (!response.ok || !parsed.success) throw new TikTokOAuthError('profile_response_invalid');
+    return parsed.data.data.user;
   }
 
   /**

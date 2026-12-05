@@ -1,40 +1,38 @@
+import { randomBytes } from 'node:crypto';
 import { NextRequest, NextResponse } from 'next/server';
-import crypto from 'crypto';
 import { tiktokOAuth } from '@/providers/tiktok/oauth';
+import {
+  canConnectWorkspaceAccount, getConnectionUser, TIKTOK_CALLBACK, TIKTOK_STATE_COOKIE, workspaceIdSchema,
+} from '@/providers/tiktok/connection-session';
 
 export const dynamic = 'force-dynamic';
 
 export async function GET(req: NextRequest) {
+  const redirect = new URL('/accounts', req.url);
+  function fail(reason: string) {
+    redirect.searchParams.set('tiktokError', reason);
+    return NextResponse.redirect(redirect);
+  }
+
+  const workspaceId = workspaceIdSchema.safeParse(req.nextUrl.searchParams.get('workspaceId'));
+  if (!workspaceId.success) return fail('workspace');
+  if (!tiktokOAuth.isConfigured || !process.env.NEXTAUTH_SECRET || !process.env.ENCRYPTION_KEYS_JSON) {
+    return fail('configuration');
+  }
+
   try {
-    const { searchParams } = new URL(req.url);
-    const workspaceId = searchParams.get('workspaceId') || '00000000-0000-0000-0000-000000000000';
+    const userId = await getConnectionUser(req);
+    if (!userId) return fail('session');
+    if (!await canConnectWorkspaceAccount({ workspaceId: workspaceId.data, userId })) return fail('workspace');
 
-    // Generate PKCE code_verifier and code_challenge (S256)
-    const codeVerifier = crypto.randomBytes(32).toString('base64url');
-    const codeChallenge = crypto
-      .createHash('sha256')
-      .update(codeVerifier)
-      .digest('base64url');
-
-    // Secure state containing workspaceId and nonce
-    const nonce = crypto.randomBytes(16).toString('hex');
-    const state = `${workspaceId}:${nonce}`;
-
-    const authUrl = tiktokOAuth.generateAuthUrl(state, codeChallenge);
-
-    const response = NextResponse.redirect(authUrl);
-    // Store codeVerifier in HttpOnly cookie valid for 10 minutes
-    response.cookies.set('tiktok_pkce_verifier', codeVerifier, {
-      httpOnly: true,
-      secure: process.env.NODE_ENV === 'production',
-      sameSite: 'lax',
-      maxAge: 600,
-      path: '/',
+    const nonce = randomBytes(32).toString('hex');
+    const response = NextResponse.redirect(tiktokOAuth.generateAuthUrl(nonce));
+    response.headers.set('Cache-Control', 'no-store');
+    response.cookies.set(TIKTOK_STATE_COOKIE, JSON.stringify({ nonce, workspaceId: workspaceId.data, userId }), {
+      path: TIKTOK_CALLBACK, httpOnly: true, sameSite: 'lax', secure: req.nextUrl.protocol === 'https:', maxAge: 600,
     });
-
     return response;
-  } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : String(err);
-    return NextResponse.json({ error: 'Failed to initiate TikTok connection', message }, { status: 500 });
+  } catch {
+    return fail('failed');
   }
 }

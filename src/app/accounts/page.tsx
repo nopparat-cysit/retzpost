@@ -356,7 +356,7 @@ const PLATFORM_CONFIGS: PlatformConfig[] = [
   {
     id: 'TIKTOK',
     name: 'TikTok',
-    subtitle: 'TikTok for Business • Direct Video Publishing (9:16)',
+    subtitle: 'TikTok Login Kit',
     addButtonText: 'เพิ่มบัญชี TikTok',
     addButtonTextEn: 'Add TikTok Account',
     badgeColor: 'bg-stone-100 text-stone-900 border-stone-300',
@@ -404,7 +404,15 @@ function ConnectedAccountsContent() {
     && (metaFacebook > 0 || metaInstagram > 0);
   const successMessage = metaConnected
     ? t('accounts.metaConnected', { facebook: metaFacebook, instagram: metaInstagram })
-    : searchParams.get('success');
+    : searchParams.get('tiktokConnected') === '1' ? t('accounts.tiktokConnected') : searchParams.get('success');
+  const tiktokErrorMessage = new Map([
+    ['configuration', t('accounts.tiktokSetupRequired')],
+    ['session', t('accounts.tiktokSignInRequired')],
+    ['workspace', t('accounts.tiktokWorkspaceRequired')],
+    ['expired', t('accounts.tiktokConnectionExpired')],
+    ['denied', t('accounts.tiktokPermissionRequired')],
+    ['failed', t('accounts.tiktokConnectionFailed')],
+  ]).get(searchParams.get('tiktokError') ?? '');
   const metaErrorMessage = new Map([
     ['configuration', t('accounts.metaSetupRequired')],
     ['session', t('accounts.metaSignInRequired')],
@@ -415,7 +423,7 @@ function ConnectedAccountsContent() {
     ['noInstagram', t('accounts.metaInstagramRequired')],
     ['failed', t('accounts.metaConnectionFailed')],
   ]).get(searchParams.get('metaError') ?? '');
-  const errorMessage = metaErrorMessage || searchParams.get('error');
+  const errorMessage = tiktokErrorMessage || metaErrorMessage || searchParams.get('error');
 
   // Accounts & Workspaces state
   const [isMockCleared, setIsMockCleared] = useState<boolean>(true);
@@ -456,15 +464,15 @@ function ConnectedAccountsContent() {
             channelId: acc.providerAccountId,
             defaultWorkspaceId: acc.workspaceId,
             defaultWorkspaceName: 'RetzPost Studio',
-            scopes: ['content_publish', 'insights_read'],
-            expiresIn: 'Permanent Access Token (Active)',
+            scopes: acc.platform === 'TIKTOK' ? ['user.info.basic'] : ['content_publish', 'insights_read'],
+            expiresIn: acc.platform === 'TIKTOK' ? t('accounts.tiktokConnected') : 'Permanent Access Token (Active)',
             capabilities:
               acc.platform === 'FACEBOOK'
                 ? 'Page Timeline • Feed Albums • Stories'
                 : acc.platform === 'INSTAGRAM'
                 ? 'Feed Carousel • Stories • Reels'
                 : acc.platform === 'TIKTOK'
-                ? 'Vertical Video (9:16) • Direct Post'
+                ? t('accounts.tiktokProfileAccess')
                 : acc.platform === 'YOUTUBE'
                 ? 'Shorts & Long Videos'
                 : 'Feed & Media Dispatches',
@@ -1733,14 +1741,14 @@ function ConnectedAccountsContent() {
                   {connectPlatform === 'TIKTOK' && (
                     <button
                       type="button"
+                      disabled={!liveWorkspaceId}
                       onClick={() => {
-                        const workspaceId = liveWorkspaceId ?? (selectedWorkspaceId === 'ALL' ? 'ws_main' : selectedWorkspaceId);
-                        window.location.href = `/api/connections/tiktok/start?workspaceId=${workspaceId}`;
+                        if (liveWorkspaceId) window.location.href = `/api/connections/tiktok/start?workspaceId=${liveWorkspaceId}`;
                       }}
-                      className="w-full py-2.5 px-4 rounded-editorial bg-black hover:bg-neutral-800 text-white font-bold text-xs flex items-center justify-center gap-2 shadow-xs transition-colors cursor-pointer"
+                      className="w-full py-2.5 px-4 rounded-editorial bg-black hover:bg-neutral-800 text-white font-bold text-xs flex items-center justify-center gap-2 shadow-xs transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                     >
                       <TikTokLogo size={18} />
-                      <span>{locale === 'th' ? 'เข้าสู่ระบบด้วย TikTok for Business' : 'Log in with TikTok for Business'}</span>
+                      <span>{locale === 'th' ? 'เข้าสู่ระบบด้วย TikTok' : 'Log in with TikTok'}</span>
                     </button>
                   )}
 

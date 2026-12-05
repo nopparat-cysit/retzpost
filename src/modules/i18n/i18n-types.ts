@@ -351,6 +351,14 @@ export interface AccountsTranslations {
   metaPageRequired: string;
   metaInstagramRequired: string;
   metaConnectionFailed: string;
+  tiktokConnected: string;
+  tiktokSetupRequired: string;
+  tiktokSignInRequired: string;
+  tiktokWorkspaceRequired: string;
+  tiktokConnectionExpired: string;
+  tiktokPermissionRequired: string;
+  tiktokConnectionFailed: string;
+  tiktokProfileAccess: string;
   addTiktok: string;
   addYoutube: string;
   addX: string;

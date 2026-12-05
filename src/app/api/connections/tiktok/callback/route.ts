@@ -1,142 +1,82 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { TokenVaultService } from '@/modules/security/token-vault';
-import { tiktokOAuth } from '@/providers/tiktok/oauth';
+import { tiktokOAuth, TikTokOAuthError } from '@/providers/tiktok/oauth';
+import {
+  canConnectWorkspaceAccount, getConnectionUser, readTikTokState, TIKTOK_CALLBACK, TIKTOK_STATE_COOKIE,
+} from '@/providers/tiktok/connection-session';
 
 export const dynamic = 'force-dynamic';
 
 export async function GET(req: NextRequest) {
-  const { searchParams } = new URL(req.url);
-  const code = searchParams.get('code');
-  const state = searchParams.get('state');
-  const oauthError = searchParams.get('error') || searchParams.get('error_description');
-
-  const redirectBase = new URL('/accounts', req.url);
-
-  if (oauthError) {
-    redirectBase.searchParams.set('error', `TikTok OAuth rejected: ${oauthError}`);
-    return NextResponse.redirect(redirectBase);
+  const params = req.nextUrl.searchParams;
+  const redirect = new URL('/accounts', req.url);
+  function finish(reason?: string) {
+    if (reason) redirect.searchParams.set('tiktokError', reason);
+    else redirect.searchParams.set('tiktokConnected', '1');
+    const response = NextResponse.redirect(redirect);
+    response.headers.set('Cache-Control', 'no-store');
+    response.cookies.set(TIKTOK_STATE_COOKIE, '', { path: TIKTOK_CALLBACK, maxAge: 0 });
+    return response;
   }
 
-  const codeVerifier = req.cookies.get('tiktok_pkce_verifier')?.value;
-  if (!code || !codeVerifier || !state) {
-    redirectBase.searchParams.set('error', 'Missing code, verifier, or state from TikTok callback');
-    return NextResponse.redirect(redirectBase);
-  }
+  const state = readTikTokState(req.cookies.get(TIKTOK_STATE_COOKIE)?.value, params.get('state'));
+  if (!state) return finish('expired');
+  const { userId, workspaceId } = state;
+  const code = params.get('code');
+  if (params.has('error')) return finish(params.get('error') === 'access_denied' ? 'denied' : 'failed');
+  if (!code) return finish('expired');
+  if (!tiktokOAuth.isConfigured || !process.env.ENCRYPTION_KEYS_JSON) return finish('configuration');
 
   try {
-    const [workspaceId] = state.split(':');
+    if (await getConnectionUser(req) !== userId) return finish('session');
+    if (!await canConnectWorkspaceAccount({ workspaceId, userId })) return finish('workspace');
 
-    // Exchange authorization code for TikTok tokens
-    const tokens = await tiktokOAuth.exchangeCode(code, codeVerifier);
+    const tokens = await tiktokOAuth.exchangeCode(code);
+    const grantedScopes = tokens.scope.split(',').map((scope) => scope.trim()).filter(Boolean);
+    if (!grantedScopes.includes('user.info.basic')) return finish('denied');
+    const profile = await tiktokOAuth.getBasicProfile(tokens.access_token);
+    if (profile.open_id !== tokens.open_id) return finish('failed');
 
-    // Query genuine creator profile & account capabilities
-    const creatorInfo = await tiktokOAuth.queryCreatorInfo(tokens.access_token);
-
-    // Encrypt sensitive tokens via TokenVaultService (AES-256-GCM)
     const vault = new TokenVaultService();
-    const encryptedAccess = vault.encrypt(tokens.access_token);
-    const encryptedRefresh = tokens.refresh_token ? vault.encrypt(tokens.refresh_token) : null;
+    const access = vault.encrypt(tokens.access_token);
+    const refresh = vault.encrypt(tokens.refresh_token);
+    const credentials = {
+      encryptedAccessToken: access.ciphertext,
+      encryptedRefreshToken: refresh.ciphertext,
+      keyVersion: access.keyVersion,
+      accessTokenExpiresAt: new Date(Date.now() + tokens.expires_in * 1_000),
+      refreshTokenExpiresAt: new Date(Date.now() + tokens.refresh_expires_in * 1_000),
+      grantedScopes,
+      status: 'ACTIVE' as const,
+    };
+    const identity = { workspaceId, platform: 'TIKTOK' as const };
 
-    const accessExpiresAt = new Date(Date.now() + tokens.expires_in * 1000);
-    const refreshExpiresAt = tokens.refresh_expires_in
-      ? new Date(Date.now() + tokens.refresh_expires_in * 1000)
-      : null;
-
-    // Atomic transaction: upsert SocialConnection and PlatformAccount
     await prisma.$transaction(async (tx) => {
-      const workspace = await tx.workspace.upsert({
-        where: { id: workspaceId },
-        update: {},
-        create: {
-          id: workspaceId,
-          name: 'Main Studio',
-          slug: 'main-studio',
-        },
-      });
-
       const connection = await tx.socialConnection.upsert({
-        where: {
-          workspaceId_platform_providerUserId: {
-            workspaceId: workspace.id,
-            platform: 'TIKTOK',
-            providerUserId: tokens.open_id,
-          },
-        },
-        update: {
-          encryptedAccessToken: encryptedAccess.ciphertext,
-          encryptedRefreshToken: encryptedRefresh?.ciphertext,
-          keyVersion: encryptedAccess.keyVersion,
-          accessTokenExpiresAt: accessExpiresAt,
-          refreshTokenExpiresAt: refreshExpiresAt,
-          status: 'ACTIVE',
-          lastError: null,
-        },
-        create: {
-          workspaceId: workspace.id,
-          platform: 'TIKTOK',
-          providerUserId: tokens.open_id,
-          encryptedAccessToken: encryptedAccess.ciphertext,
-          encryptedRefreshToken: encryptedRefresh?.ciphertext,
-          keyVersion: encryptedAccess.keyVersion,
-          accessTokenExpiresAt: accessExpiresAt,
-          refreshTokenExpiresAt: refreshExpiresAt,
-          grantedScopes: tokens.scope.split(','),
-          status: 'ACTIVE',
-        },
+        where: { workspaceId_platform_providerUserId: { ...identity, providerUserId: tokens.open_id } },
+        update: { ...credentials, lastError: null },
+        create: { ...identity, providerUserId: tokens.open_id, ...credentials },
       });
 
+      const account = {
+        connectionId: connection.id,
+        handle: profile.display_name,
+        displayName: profile.display_name,
+        avatarUrl: profile.avatar_url ?? null,
+        isActive: true,
+      };
       await tx.platformAccount.upsert({
-        where: {
-          workspaceId_platform_providerAccountId: {
-            workspaceId: workspace.id,
-            platform: 'TIKTOK',
-            providerAccountId: tokens.open_id,
-          },
-        },
-        update: {
-          connectionId: connection.id,
-          handle: creatorInfo.creator_username || `@${creatorInfo.creator_nickname.toLowerCase().replace(/\s+/g, '')}`,
-          displayName: creatorInfo.creator_nickname,
-          avatarUrl: creatorInfo.creator_avatar_url,
-          isActive: true,
-          capabilitiesCache: {
-            privacyLevelOptions: creatorInfo.privacy_level_options,
-            commentDisabled: creatorInfo.comment_disabled,
-            duetDisabled: creatorInfo.duet_disabled,
-            stitchDisabled: creatorInfo.stitch_disabled,
-            maxVideoPostDurationSec: creatorInfo.max_video_post_duration_sec,
-          },
-          capabilitiesFetchedAt: new Date(),
-        },
-        create: {
-          workspaceId: workspace.id,
-          connectionId: connection.id,
-          platform: 'TIKTOK',
-          providerAccountId: tokens.open_id,
-          handle: creatorInfo.creator_username || `@${creatorInfo.creator_nickname.toLowerCase().replace(/\s+/g, '')}`,
-          displayName: creatorInfo.creator_nickname,
-          avatarUrl: creatorInfo.creator_avatar_url,
-          isActive: true,
-          capabilitiesCache: {
-            privacyLevelOptions: creatorInfo.privacy_level_options,
-            commentDisabled: creatorInfo.comment_disabled,
-            duetDisabled: creatorInfo.duet_disabled,
-            stitchDisabled: creatorInfo.stitch_disabled,
-            maxVideoPostDurationSec: creatorInfo.max_video_post_duration_sec,
-          },
-          capabilitiesFetchedAt: new Date(),
-        },
+        where: { workspaceId_platform_providerAccountId: { ...identity, providerAccountId: tokens.open_id } },
+        update: account,
+        create: { ...identity, providerAccountId: tokens.open_id, ...account },
       });
     });
-
-    redirectBase.searchParams.set('success', `TikTok account '${creatorInfo.creator_nickname}' connected`);
-    const res = NextResponse.redirect(redirectBase);
-    res.cookies.delete('tiktok_pkce_verifier');
-    return res;
-  } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : String(err);
-    redirectBase.searchParams.set('error', `TikTok connection failed: ${message}`);
-    return NextResponse.redirect(redirectBase);
+    return finish();
+  } catch (err) {
+    console.error('[TikTok OAuth] Connection failed', {
+      code: err instanceof TikTokOAuthError ? err.code : undefined,
+    });
+    return finish('failed');
   }
 }
