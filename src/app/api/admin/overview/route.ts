@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
-import { PlanTier, DEFAULT_PLATFORM_SETTINGS, PlatformSystemSettings } from '@/modules/billing/pricing-plans';
+import { PlanTier, PRICING_PLANS, DEFAULT_PLATFORM_SETTINGS, PlatformSystemSettings } from '@/modules/billing/pricing-plans';
 
 export const dynamic = 'force-dynamic';
 
@@ -75,12 +75,10 @@ export async function GET(req: NextRequest) {
       totalTokensInCirculation += ws.tokenBalance;
     });
 
-    // Compute estimated MRR with 79 / 199 / 599 / 1490 ladder
-    const mrr = 
-      (userTierCounts.SOLO * 79) +
-      (userTierCounts.CREATOR * 199) + 
-      (userTierCounts.STUDIO_PRO * 599) + 
-      (userTierCounts.AGENCY * 1490);
+    const mrr = Object.values(PRICING_PLANS).reduce(
+      (total, plan) => total + userTierCounts[plan.id] * plan.monthlyPriceThb,
+      0,
+    );
 
     const pendingInvoicesCount = invoices.filter(i => i.paymentStatus === 'PENDING').length;
     const pendingDsarCount = dsarRequests.filter(d => d.status === 'PENDING').length;

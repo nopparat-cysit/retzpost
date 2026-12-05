@@ -20,6 +20,7 @@ import { PublicHeader, PublicFooter } from '@/components/layout/public-nav';
 import { Sticker } from '@/components/ui/sticker';
 import { MasterTokenIcon } from '@/components/icons/editorial-icons';
 import { useTranslation } from '@/modules/i18n/i18n-context';
+import { formatCurrencyThb } from '@/modules/i18n/i18n-formatters';
 import { 
   PRICING_PLANS, 
   TOKEN_TOPUP_PACKS, 
@@ -37,6 +38,9 @@ export default function PricingPage() {
   const [billingCycle, setBillingCycle] = useState<BillingCycle>('MONTHLY');
   const [isPromoMode, setIsPromoMode] = useState<boolean>(false);
   const [selectedTheme, setSelectedTheme] = useState<ThemePreset>('NEWSPRINT');
+  const creatorPlan = PRICING_PLANS.CREATOR;
+  const creatorMonthly = formatCurrencyThb(creatorPlan.monthlyPriceThb);
+  const creatorPerMember = formatCurrencyThb(creatorPlan.monthlyPriceThb / creatorPlan.teamMembersLimit);
 
   const promoType: PromoType = isPromoMode
     ? (billingCycle === 'MONTHLY' ? 'POST_TRIAL_MONTHLY_3MO' : 'POST_TRIAL_YEARLY_1YR')
@@ -44,7 +48,7 @@ export default function PricingPage() {
 
   return (
     <div className="min-h-screen bg-paper-canvas flex flex-col font-sans selection:bg-brand-indigo selection:text-white">
-      <PublicHeader />
+      <PublicHeader fullWidth />
 
       <main className="flex-1 pb-20">
         {/* Hero Section */}
@@ -120,8 +124,8 @@ export default function PricingPage() {
         </section>
 
         {/* 5 Tier Pricing Cards Grid */}
-        <section className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 -mt-6">
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-5 gap-4">
+        <section className="w-full px-4 sm:px-6 lg:px-8 -mt-6">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-x-4 gap-y-6 2xl:gap-x-6">
             {(Object.keys(PRICING_PLANS) as PlanTier[]).map((tierKey) => {
               const plan = PRICING_PLANS[tierKey];
               const pricing = calculatePromotionalPrice(tierKey, billingCycle, promoType);
@@ -137,7 +141,7 @@ export default function PricingPage() {
                       : tierKey === 'SOLO'
                       ? 'border-2 border-accent-terracotta/60 shadow-md'
                       : 'border-border-rule shadow-sm'
-                  } p-5 flex flex-col justify-between relative transition-all duration-200 hover:shadow-md`}
+                  } min-w-0 p-4 2xl:p-6 flex flex-col justify-between relative transition-all duration-200 hover:shadow-md`}
                 >
                   {plan.badge && (
                     <div className={`absolute -top-3 left-1/2 -translate-x-1/2 px-2.5 py-0.5 rounded-full text-[10px] font-mono font-bold uppercase tracking-wider shadow-xs whitespace-nowrap ${
@@ -150,7 +154,7 @@ export default function PricingPage() {
                   <div>
                     {/* Header */}
                     <div className="border-b border-border-rule pb-3 mb-3">
-                      <h3 className="font-serif font-bold text-lg text-ink-primary">
+                      <h3 className="font-sans font-bold text-lg text-ink-primary">
                         {locale === 'th' ? plan.nameTh : plan.nameEn}
                       </h3>
                       <p className="text-[11px] text-ink-secondary mt-1 font-medium leading-tight">
@@ -161,23 +165,23 @@ export default function PricingPage() {
                     {/* Pricing Display */}
                     <div className="mb-4">
                       {pricing.discountRate > 0 && !isFree && (
-                        <span className="text-xs text-ink-muted line-through font-mono block">
-                          ฿{pricing.originalPrice.toLocaleString()}
+                        <span className="block text-xs text-ink-muted line-through tabular-nums lining-nums">
+                          {formatCurrencyThb(pricing.originalPrice)}
                         </span>
                       )}
-                      <div className="flex items-baseline gap-1">
-                        <span className="font-serif font-black text-2xl sm:text-3xl text-ink-primary">
-                          {isFree ? '฿0' : `฿${price.toLocaleString()}`}
+                      <div className="flex flex-wrap items-baseline gap-x-1 gap-y-0.5">
+                        <span className="whitespace-nowrap font-sans font-extrabold text-[clamp(1.5rem,1.6vw,2rem)] leading-tight tracking-tight text-ink-primary tabular-nums lining-nums">
+                          {formatCurrencyThb(price)}
                         </span>
                         <span className="text-[11px] text-ink-muted font-medium">
                           {isFree ? (locale === 'th' ? 'ตลอดชีพ' : 'forever') : billingCycle === 'YEARLY' ? t('pricing.perYear') : t('pricing.perMonth')}
                         </span>
                       </div>
                       {!isFree && (
-                        <p className="text-[10px] text-accent-terracotta font-mono font-medium mt-0.5">
-                          {billingCycle === 'YEARLY' 
-                            ? (locale === 'th' ? `เฉลี่ย ฿${Math.round(price / 12).toLocaleString()}/เดือน` : `Avg ฿${Math.round(price / 12).toLocaleString()}/mo`) 
-                            : (locale === 'th' ? 'รวมภาษีมูลค่าเพิ่ม VAT 7% ในขั้นตอนชำระเงิน' : 'VAT 7% included at checkout')}
+                        <p className="text-[10px] text-accent-terracotta font-medium mt-0.5 tabular-nums lining-nums">
+                          {billingCycle === 'YEARLY'
+                            ? (locale === 'th' ? `เฉลี่ย ${formatCurrencyThb(price / 12)}/เดือน` : `Avg ${formatCurrencyThb(price / 12)}/mo`)
+                            : (locale === 'th' ? 'ก่อน VAT 7%' : 'Before 7% VAT')}
                         </p>
                       )}
                     </div>
@@ -274,7 +278,7 @@ export default function PricingPage() {
         </section>
 
         {/* Master Token Wallet Architecture Explanation */}
-        <section className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 mt-16">
+        <section className="w-full px-4 sm:px-6 lg:px-8 mt-16">
           <div className="bg-paper-raised border-2 border-brand-indigo/30 rounded-editorial p-6 sm:p-8 flex flex-col md:flex-row items-start md:items-center justify-between gap-6">
             <div className="space-y-2 max-w-3xl">
               <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-brand-indigo/10 text-brand-indigo text-xs font-mono font-bold">
@@ -305,17 +309,17 @@ export default function PricingPage() {
                 {locale === 'th' ? 'อัตราความคุ้มค่าทีม 5 คน' : '5-Member Value Rate'}
               </span>
               <p className="font-serif font-black text-2xl text-accent-terracotta mt-1">
-                {locale === 'th' ? '฿40 / คน' : '฿40 / member'}
+                {locale === 'th' ? `${creatorPerMember} / คน` : `${creatorPerMember} / member`}
               </p>
               <span className="text-[10px] text-ink-muted">
-                {locale === 'th' ? 'ในแผน Creator ฿199' : 'On Creator plan (฿199)'}
+                {locale === 'th' ? `ในแผน Creator ${creatorMonthly}/เดือน` : `Creator plan at ${creatorMonthly}/mo`}
               </span>
             </div>
           </div>
         </section>
 
         {/* Press Token Top-up Packs Section */}
-        <section className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 mt-16">
+        <section className="w-full px-4 sm:px-6 lg:px-8 mt-16">
           <div className="bg-paper-card border border-border-rule rounded-editorial p-6 sm:p-10 shadow-sm relative overflow-hidden">
             <div className="max-w-3xl mb-8">
               <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-accent-terracotta/10 text-accent-terracotta text-xs font-mono font-bold mb-3">
@@ -437,7 +441,7 @@ export default function PricingPage() {
         </section>
 
         {/* 5 Theme Presets Explorer */}
-        <section className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 mt-16">
+        <section className="w-full px-4 sm:px-6 lg:px-8 mt-16">
           <div className="text-center max-w-2xl mx-auto mb-8">
             <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-brand-indigo/10 text-brand-indigo text-xs font-mono font-bold mb-2">
               <Palette className="w-4 h-4" />
@@ -501,7 +505,7 @@ export default function PricingPage() {
         </section>
 
         {/* Thai Legal Guarantees */}
-        <section className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 mt-16">
+        <section className="w-full px-4 sm:px-6 lg:px-8 mt-16">
           <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
             <div className="bg-paper-raised border border-border-rule rounded-editorial p-6 flex items-start gap-4">
               <Receipt className="w-8 h-8 text-brand-indigo shrink-0 mt-1" />
@@ -542,7 +546,7 @@ export default function PricingPage() {
         </section>
       </main>
 
-      <PublicFooter />
+      <PublicFooter fullWidth />
     </div>
   );
 }

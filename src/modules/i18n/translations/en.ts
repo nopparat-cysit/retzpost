@@ -85,7 +85,7 @@ export const en: TranslationSchema = {
   pricing: {
     badge: 'Pricing & Token Economy (THB)',
     heading: 'Invest in the Highest-ROI Publishing Desk',
-    subtitle: 'Choose the ideal tier for your business scale. All plans are inclusive of 7% VAT with official e-Tax invoicing available.',
+    subtitle: 'Choose a plan for your business. Paid plans are shown before 7% VAT. Tax invoices are available at checkout.',
     billingMonthly: 'Monthly Billing',
     billingYearly: 'Yearly Billing (Save 25% • Pay 9 Mo, Get 12 Mo)',
     yearlyDiscountBadge: 'Save 25%',
@@ -100,7 +100,7 @@ export const en: TranslationSchema = {
     starterTagline: 'For individuals exploring unified publishing',
     starterCta: 'Start Free Forever',
     soloName: 'Solo Press',
-    soloTagline: 'For solo creators and online merchants. Cheaper than a cup of coffee',
+    soloTagline: 'For online sellers and independent creators managing their own channels',
     soloCta: 'Start 7-Day Free Trial (฿0)',
     creatorName: 'Creator Team',
     creatorTagline: 'Built for shops & small teams up to 5 people',

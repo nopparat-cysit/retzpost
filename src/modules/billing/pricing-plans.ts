@@ -65,8 +65,15 @@ export interface ThemeConfig {
 }
 
 // -----------------------------------------------------------------------------
-// 1. SUBSCRIPTION PLANS FOR THAI MARKET (0 / 79 / 199 / 599 / 1,490 THB)
+// 1. SUBSCRIPTION PLANS FOR THAI MARKET
 // -----------------------------------------------------------------------------
+const YEARLY_PAID_MONTHS = 9;
+
+function planPrices(monthlyPriceThb: number) {
+  const yearlyPriceThb = monthlyPriceThb * YEARLY_PAID_MONTHS;
+  return { monthlyPriceThb, yearlyPriceThb, monthlyEquivalentThb: Math.round(yearlyPriceThb / 12) };
+}
+
 export const PRICING_PLANS: Record<PlanTier, PricingPlan> = {
   STARTER: {
     id: 'STARTER',
@@ -74,9 +81,7 @@ export const PRICING_PLANS: Record<PlanTier, PricingPlan> = {
     nameEn: 'Starter Press',
     taglineTh: 'สำหรับมือใหม่ทดลองระบบจริง ฟรีตลอดชีพ',
     taglineEn: 'For beginners testing the newsroom, free forever',
-    monthlyPriceThb: 0,
-    yearlyPriceThb: 0,
-    monthlyEquivalentThb: 0,
+    ...planPrices(0),
     monthlyTokens: 30,
     maxRolloverTokens: 30,
     workspacesLimit: 1,
@@ -100,11 +105,9 @@ export const PRICING_PLANS: Record<PlanTier, PricingPlan> = {
     id: 'SOLO',
     nameTh: 'Solo Press (ครีเอเตอร์ลุยเดี่ยว)',
     nameEn: 'Solo Press',
-    taglineTh: 'สำหรับพ่อค้าแม่ค้าออนไลน์ และครีเอเตอร์เดี่ยว ถูกกว่ากาแฟ 1 แก้ว',
-    taglineEn: 'For solopreneurs and independent creators, cheaper than a cup of coffee',
-    monthlyPriceThb: 79,
-    yearlyPriceThb: 711, // 79 * 9 = 711 (~25% off)
-    monthlyEquivalentThb: 59,
+    taglineTh: 'สำหรับร้านค้าออนไลน์และครีเอเตอร์ที่ดูแลช่องทางด้วยตัวเอง',
+    taglineEn: 'For online sellers and independent creators managing their own channels',
+    ...planPrices(79_000),
     monthlyTokens: 150,
     maxRolloverTokens: 300,
     workspacesLimit: 1,
@@ -130,11 +133,9 @@ export const PRICING_PLANS: Record<PlanTier, PricingPlan> = {
     id: 'CREATOR',
     nameTh: 'Creator Team (ทีมงานขนาดเล็ก & ร้านค้าออนไลน์)',
     nameEn: 'Creator Team',
-    taglineTh: 'ตอบโจทย์ร้านค้าออนไลน์ที่มีทีมไม่เกิน 5 คน แบงก์ร้อยสองใบมีทอน',
+    taglineTh: 'สำหรับร้านค้าออนไลน์และทีมโซเชียลขนาดไม่เกิน 5 คน',
     taglineEn: 'For small social teams & online brands up to 5 members',
-    monthlyPriceThb: 199,
-    yearlyPriceThb: 1791, // 199 * 9 = 1791 (~25% off)
-    monthlyEquivalentThb: 149,
+    ...planPrices(245_000),
     monthlyTokens: 600,
     maxRolloverTokens: 1200,
     workspacesLimit: 3,
@@ -162,9 +163,7 @@ export const PRICING_PLANS: Record<PlanTier, PricingPlan> = {
     nameEn: 'Studio Pro',
     taglineTh: 'สำหรับทีมมีเดีย สตูดิโอโปรดักชั่น และร้านค้าที่มีหลายสาขา',
     taglineEn: 'For media teams, production studios & multi-branch brands',
-    monthlyPriceThb: 599,
-    yearlyPriceThb: 5391, // 599 * 9 = 5391 (~25% off)
-    monthlyEquivalentThb: 449,
+    ...planPrices(750_000),
     monthlyTokens: 2500,
     maxRolloverTokens: 5000,
     workspacesLimit: 10,
@@ -189,9 +188,7 @@ export const PRICING_PLANS: Record<PlanTier, PricingPlan> = {
     nameEn: 'Agency Syndicate',
     taglineTh: 'สำหรับดิจิทัลเอเจนซี่ที่ดูแลลูกค้าหลายสิบแบรนด์ และองค์กรขนาดใหญ่',
     taglineEn: 'For digital agencies managing dozens of brands and enterprises',
-    monthlyPriceThb: 1490,
-    yearlyPriceThb: 13410, // 1490 * 9 = 13410 (~25% off)
-    monthlyEquivalentThb: 1118,
+    ...planPrices(1_250_000),
     monthlyTokens: 8000,
     maxRolloverTokens: 16000,
     workspacesLimit: 30,
@@ -335,7 +332,7 @@ export const DEFAULT_PLATFORM_SETTINGS: PlatformSystemSettings = {
   postTrialMonthlyMonths: 3,
   postTrialYearlyDiscountRate: 0.35,
   postTrialYearlyYears: 1,
-  standardYearlyDiscountRate: 0.25,
+  standardYearlyDiscountRate: 1 - YEARLY_PAID_MONTHS / 12,
   defaultVatRate: 0.07,
   welcomeTokens: 30,
 };

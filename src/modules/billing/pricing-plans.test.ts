@@ -11,74 +11,74 @@ import {
   canAffordTokens,
 } from './pricing-plans';
 
-describe('Pricing Plans & Token Economy (79 / 199 / 599 / 1490 Ladder)', () => {
+describe('Pricing Plans & Token Economy', () => {
   describe('Plan Price Calculations & Normal 25% Yearly Discount', () => {
     it('returns 0 for Starter plan on both monthly and yearly cycles', () => {
       expect(calculatePlanPrice('STARTER', 'MONTHLY')).toBe(0);
       expect(calculatePlanPrice('STARTER', 'YEARLY')).toBe(0);
     });
 
-    it('returns ฿79/mo and ฿711/yr (~25% off) for Solo Press with 7-day trial', () => {
-      expect(calculatePlanPrice('SOLO', 'MONTHLY')).toBe(79);
-      expect(calculatePlanPrice('SOLO', 'YEARLY')).toBe(711); // 79 * 9 = 711
+    it('returns ฿79,000/mo and ฿711,000/yr (~25% off) for Solo Press with 7-day trial', () => {
+      expect(calculatePlanPrice('SOLO', 'MONTHLY')).toBe(79_000);
+      expect(calculatePlanPrice('SOLO', 'YEARLY')).toBe(711_000);
       expect(PRICING_PLANS.SOLO.has7DayTrial).toBe(true);
       expect(PRICING_PLANS.SOLO.trialDays).toBe(7);
       expect(PRICING_PLANS.SOLO.monthlyTokens).toBe(150);
     });
 
-    it('returns ฿199/mo and ฿1,791/yr (~25% off) for Creator Team with 5 team seats', () => {
-      expect(calculatePlanPrice('CREATOR', 'MONTHLY')).toBe(199);
-      expect(calculatePlanPrice('CREATOR', 'YEARLY')).toBe(1791); // 199 * 9 = 1791
+    it('returns ฿245,000/mo and ฿2,205,000/yr (~25% off) for Creator Team with 5 team seats', () => {
+      expect(calculatePlanPrice('CREATOR', 'MONTHLY')).toBe(245_000);
+      expect(calculatePlanPrice('CREATOR', 'YEARLY')).toBe(2_205_000);
       expect(PRICING_PLANS.CREATOR.teamMembersLimit).toBe(5); // Guarantees <= 5 people team!
       expect(PRICING_PLANS.CREATOR.monthlyTokens).toBe(600);
       expect(PRICING_PLANS.CREATOR.workspacesLimit).toBe(3);
     });
 
-    it('returns ฿599/mo and ฿5,391/yr (~25% off) for Studio Pro with 15 seats', () => {
-      expect(calculatePlanPrice('STUDIO_PRO', 'MONTHLY')).toBe(599);
-      expect(calculatePlanPrice('STUDIO_PRO', 'YEARLY')).toBe(5391); // 599 * 9 = 5391
+    it('returns ฿750,000/mo and ฿6,750,000/yr (~25% off) for Studio Pro with 15 seats', () => {
+      expect(calculatePlanPrice('STUDIO_PRO', 'MONTHLY')).toBe(750_000);
+      expect(calculatePlanPrice('STUDIO_PRO', 'YEARLY')).toBe(6_750_000);
       expect(PRICING_PLANS.STUDIO_PRO.teamMembersLimit).toBe(15);
       expect(PRICING_PLANS.STUDIO_PRO.monthlyTokens).toBe(2500);
     });
 
-    it('returns ฿1,490/mo and ฿13,410/yr (~25% off) for Agency Syndicate with 50 seats', () => {
-      expect(calculatePlanPrice('AGENCY', 'MONTHLY')).toBe(1490);
-      expect(calculatePlanPrice('AGENCY', 'YEARLY')).toBe(13410); // 1490 * 9 = 13410
+    it('returns ฿1,250,000/mo and ฿11,250,000/yr (~25% off) for Agency Syndicate with 50 seats', () => {
+      expect(calculatePlanPrice('AGENCY', 'MONTHLY')).toBe(1_250_000);
+      expect(calculatePlanPrice('AGENCY', 'YEARLY')).toBe(11_250_000);
       expect(PRICING_PLANS.AGENCY.teamMembersLimit).toBe(50);
       expect(PRICING_PLANS.AGENCY.monthlyTokens).toBe(8000);
     });
   });
 
   describe('Post-Trial Promotional Offers (25% off 3mo / 35% off 1yr)', () => {
-    it('calculates 25% discount for 3 months on Solo plan (฿59/mo)', () => {
+    it('calculates 25% discount for 3 months on Solo plan (฿59,250/mo)', () => {
       const promo = calculatePromotionalPrice('SOLO', 'MONTHLY', 'POST_TRIAL_MONTHLY_3MO');
-      expect(promo.originalPrice).toBe(79);
-      expect(promo.discountedPrice).toBe(59); // 79 * 0.75 = 59.25 -> 59
+      expect(promo.originalPrice).toBe(79_000);
+      expect(promo.discountedPrice).toBe(59_250);
       expect(promo.discountRate).toBe(0.25);
     });
 
-    it('calculates 35% discount for year 1 on Solo plan (฿616/yr)', () => {
+    it('calculates 35% discount for year 1 on Solo plan (฿616,200/yr)', () => {
       const promo = calculatePromotionalPrice('SOLO', 'YEARLY', 'POST_TRIAL_YEARLY_1YR');
-      expect(promo.originalPrice).toBe(79 * 12); // 948
-      expect(promo.discountedPrice).toBe(616); // 948 * 0.65 = 616.2 -> 616
+      expect(promo.originalPrice).toBe(948_000);
+      expect(promo.discountedPrice).toBe(616_200);
       expect(promo.discountRate).toBe(0.35);
     });
 
-    it('calculates 25% discount for 3 months on Creator Team plan (฿149/mo)', () => {
+    it('calculates 25% discount for 3 months on Creator Team plan (฿183,750/mo)', () => {
       const promo = calculatePromotionalPrice('CREATOR', 'MONTHLY', 'POST_TRIAL_MONTHLY_3MO');
-      expect(promo.originalPrice).toBe(199);
-      expect(promo.discountedPrice).toBe(149); // 199 * 0.75 = 149.25 -> 149
+      expect(promo.originalPrice).toBe(245_000);
+      expect(promo.discountedPrice).toBe(183_750);
     });
 
-    it('calculates 35% discount for year 1 on Creator Team plan (฿1,552/yr)', () => {
+    it('calculates 35% discount for year 1 on Creator Team plan (฿1,911,000/yr)', () => {
       const promo = calculatePromotionalPrice('CREATOR', 'YEARLY', 'POST_TRIAL_YEARLY_1YR');
-      expect(promo.originalPrice).toBe(199 * 12); // 2388
-      expect(promo.discountedPrice).toBe(1552); // 2388 * 0.65 = 1552.2 -> 1552
+      expect(promo.originalPrice).toBe(2_940_000);
+      expect(promo.discountedPrice).toBe(1_911_000);
     });
   });
 
   describe('Thai VAT (7%) Calculation', () => {
-    it('calculates 7% VAT accurately for Solo monthly (79 THB)', () => {
+    it('calculates 7% VAT accurately for a subtotal that rounds up', () => {
       const result = calculateVat(79);
       expect(result.subtotal).toBe(79);
       expect(result.vat).toBe(6); // 79 * 0.07 = 5.53 -> 6
@@ -86,18 +86,18 @@ describe('Pricing Plans & Token Economy (79 / 199 / 599 / 1490 Ladder)', () => {
       expect(result.vatRateText).toBe('7%');
     });
 
-    it('calculates 7% VAT accurately for Creator monthly (199 THB)', () => {
+    it('calculates 7% VAT accurately for a second fractional subtotal', () => {
       const result = calculateVat(199);
       expect(result.subtotal).toBe(199);
       expect(result.vat).toBe(14); // 199 * 0.07 = 13.93 -> 14
       expect(result.total).toBe(213);
     });
 
-    it('calculates 7% VAT accurately for Studio Pro yearly (5,391 THB)', () => {
-      const result = calculateVat(5391);
-      expect(result.subtotal).toBe(5391);
-      expect(result.vat).toBe(377); // 5391 * 0.07 = 377.37 -> 377
-      expect(result.total).toBe(5768);
+    it('calculates 7% VAT accurately for Studio Pro yearly (6,750,000 THB)', () => {
+      const result = calculateVat(calculatePlanPrice('STUDIO_PRO', 'YEARLY'));
+      expect(result.subtotal).toBe(6_750_000);
+      expect(result.vat).toBe(472_500);
+      expect(result.total).toBe(7_222_500);
     });
   });
 

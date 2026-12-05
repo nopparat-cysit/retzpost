@@ -68,7 +68,7 @@ export const DocsSubNav: React.FC = () => {
   );
 };
 
-export const PublicHeader: React.FC = () => {
+export const PublicHeader: React.FC<{ fullWidth?: boolean }> = ({ fullWidth }) => {
   const pathname = usePathname();
   const { t } = useTranslation();
   const [currentUser, setCurrentUser] = useState<AuthUser | null>(null);
@@ -104,7 +104,7 @@ export const PublicHeader: React.FC = () => {
       </div>
 
       {/* Main Masthead Bar */}
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-4">
+      <div className={`mx-auto w-full px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-4 ${fullWidth ? '' : 'max-w-7xl'}`}>
         <Link href="/" className="min-w-0">
           <div className="leading-tight">
             <div className="flex min-w-0 items-center gap-1.5">
@@ -180,10 +180,10 @@ export const PublicHeader: React.FC = () => {
   );
 };
 
-export const PublicFooter: React.FC = () => {
+export const PublicFooter: React.FC<{ fullWidth?: boolean }> = ({ fullWidth }) => {
   return (
     <footer className="bg-paper-raised border-t-2 border-border-rule mt-auto pt-14 pb-10 text-ink-secondary text-xs font-mono">
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-10">
+      <div className={`mx-auto w-full px-4 sm:px-6 lg:px-8 space-y-10 ${fullWidth ? '' : 'max-w-7xl'}`}>
         {/* Top 4-Column Grid */}
         <div className="grid grid-cols-1 md:grid-cols-4 gap-8 pb-10 border-b border-border-rule/80">
           {/* Col 1: Brand & Bio */}

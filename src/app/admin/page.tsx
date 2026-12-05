@@ -37,7 +37,8 @@ import {
 } from 'lucide-react';
 import { Sticker } from '@/components/ui/sticker';
 import { MasterTokenIcon } from '@/components/icons/editorial-icons';
-import { PlanTier } from '@/modules/billing/pricing-plans';
+import { PRICING_PLANS, PlanTier } from '@/modules/billing/pricing-plans';
+import { formatCurrencyThb } from '@/modules/i18n/i18n-formatters';
 import { useTranslation, LanguageToggle } from '@/modules/i18n/i18n-context';
 
 type AdminTab = 'OVERVIEW' | 'USERS' | 'BILLING' | 'LEGAL' | 'CIRCUIT' | 'SETTINGS';
@@ -687,25 +688,25 @@ export default function SuperAdminPage() {
                     </p>
                   </div>
                   <div className="p-3.5 rounded-md bg-paper-raised border border-accent-terracotta/40 text-center">
-                    <p className="text-[11px] font-mono text-accent-terracotta font-bold">Solo Press (฿79)</p>
+                    <p className="text-[11px] font-mono text-accent-terracotta font-bold">Solo Press ({formatCurrencyThb(PRICING_PLANS.SOLO.monthlyPriceThb)})</p>
                     <p className="font-serif font-black text-xl text-accent-terracotta mt-1 tabular-nums lining-nums">
                       {data?.metrics?.userTierCounts?.SOLO || 0}
                     </p>
                   </div>
                   <div className="p-3.5 rounded-md bg-paper-raised border border-brand-indigo/40 text-center">
-                    <p className="text-[11px] font-mono text-brand-indigo font-bold">Creator Team (฿199)</p>
+                    <p className="text-[11px] font-mono text-brand-indigo font-bold">Creator Team ({formatCurrencyThb(PRICING_PLANS.CREATOR.monthlyPriceThb)})</p>
                     <p className="font-serif font-black text-xl text-brand-indigo mt-1 tabular-nums lining-nums">
                       {data?.metrics?.userTierCounts?.CREATOR || 0}
                     </p>
                   </div>
                   <div className="p-3.5 rounded-md bg-paper-raised border border-border-rule text-center">
-                    <p className="text-[11px] font-mono text-ink-primary font-bold">Studio Pro (฿599)</p>
+                    <p className="text-[11px] font-mono text-ink-primary font-bold">Studio Pro ({formatCurrencyThb(PRICING_PLANS.STUDIO_PRO.monthlyPriceThb)})</p>
                     <p className="font-serif font-black text-xl text-ink-primary mt-1 tabular-nums lining-nums">
                       {data?.metrics?.userTierCounts?.STUDIO_PRO || 0}
                     </p>
                   </div>
                   <div className="p-3.5 rounded-md bg-paper-raised border border-border-rule text-center">
-                    <p className="text-[11px] font-mono text-purple-700 font-bold">Agency (฿1,490)</p>
+                    <p className="text-[11px] font-mono text-purple-700 font-bold">Agency ({formatCurrencyThb(PRICING_PLANS.AGENCY.monthlyPriceThb)})</p>
                     <p className="font-serif font-black text-xl text-purple-700 mt-1 tabular-nums lining-nums">
                       {data?.metrics?.userTierCounts?.AGENCY || 0}
                     </p>
@@ -786,11 +787,12 @@ export default function SuperAdminPage() {
                               }}
                               className="text-xs font-mono py-1 px-2 rounded border border-border-rule bg-paper-canvas"
                             >
-                              <option value="STARTER">STARTER (฿0)</option>
-                              <option value="SOLO">SOLO (฿79)</option>
-                              <option value="CREATOR">CREATOR (฿199)</option>
-                              <option value="STUDIO_PRO">STUDIO_PRO (฿599)</option>
-                              <option value="AGENCY">AGENCY (฿1,490)</option>
+
+                              {Object.values(PRICING_PLANS).map((plan) => (
+                                <option key={plan.id} value={plan.id}>
+                                  {plan.id} ({formatCurrencyThb(plan.monthlyPriceThb)})
+                                </option>
+                              ))}
                             </select>
                           </td>
                           <td className="py-3 px-4 font-mono">
@@ -1230,7 +1232,7 @@ export default function SuperAdminPage() {
                           onChange={(e) => setTrialDays(Number(e.target.value))}
                           className="w-24 px-3 py-1.5 text-xs font-mono rounded border border-border-rule bg-paper-canvas focus:outline-none focus:border-brand-indigo tabular-nums lining-nums"
                         />
-                        <span className="text-xs text-ink-secondary">{locale === 'en' ? 'Days (Default: 7 days for Solo Press ฿79)' : 'วัน (ค่าเริ่มต้น: 7 วัน สำหรับ Solo Press ฿79)'}</span>
+                        <span className="text-xs text-ink-secondary">{locale === 'en' ? 'Days (default: 7 days for Solo Press)' : 'วัน (ค่าเริ่มต้น 7 วันสำหรับ Solo Press)'}</span>
                       </div>
                     </div>
 
