@@ -47,6 +47,11 @@
   --accent-ochre: #FBBF24;
 }
 
+[data-theme="MIDNIGHT"] .retzpost-wordmark {
+  background-color: #F3F0E8;
+  border-radius: 0.25rem;
+}
+
 /* 3. Theme: Matcha Botanical (Fresh Organic Green) */
 [data-theme="MATCHA"] {
   --bg-canvas: #F4F7F4;

@@ -22,6 +22,7 @@ import { getCurrentUser } from '@/modules/auth/auth-service';
 import { AuthUser } from '@/modules/auth/auth-types';
 import { useTranslation, LanguageToggle } from '@/modules/i18n/i18n-context';
 import { UserProfileMenu } from '@/components/layout/user-profile-menu';
+import { RetzPostWordmark } from '@/components/layout/retzpost-wordmark';
 
 export const DocsSubNav: React.FC = () => {
   const pathname = usePathname();
@@ -104,17 +105,11 @@ export const PublicHeader: React.FC = () => {
 
       {/* Main Masthead Bar */}
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-4">
-        {/* Brand Logo with Monogram Seal */}
-        <Link href="/" className="flex items-center gap-3 group shrink-0">
-          <div className="w-9 h-9 rounded-editorial bg-brand-indigo text-white flex items-center justify-center font-serif font-bold text-base shadow-sm ring-1 ring-brand-indigo/30 group-hover:bg-brand-indigo-hover transition-all group-hover:scale-102">
-            RP
-          </div>
+        <Link href="/" className="min-w-0">
           <div className="leading-tight">
-            <div className="flex items-baseline gap-1.5">
-              <span className="font-serif font-bold text-xl tracking-tight text-ink-primary group-hover:text-brand-indigo transition-colors">
-                RETZPOST
-              </span>
-              <span className="text-[9px] font-mono uppercase bg-accent-terracotta/10 text-accent-terracotta px-1.5 py-0.2 rounded font-bold border border-accent-terracotta/20">
+            <div className="flex min-w-0 items-center gap-1.5">
+              <RetzPostWordmark className="w-28 min-w-0 sm:w-36 lg:w-40" />
+              <span className="hidden shrink-0 text-[9px] font-mono uppercase bg-accent-terracotta/10 text-accent-terracotta px-1.5 py-0.2 rounded font-bold border border-accent-terracotta/20 sm:inline">
                 Press
               </span>
             </div>

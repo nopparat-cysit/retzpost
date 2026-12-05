@@ -24,6 +24,7 @@ import {
   ShieldAlert,
 } from 'lucide-react';
 import { Sticker } from '@/components/ui/sticker';
+import { RetzPostWordmark } from '@/components/layout/retzpost-wordmark';
 import { getCurrentUser, logoutUser, subscribeToAuthChange, syncSessionFromNextAuth } from '@/modules/auth/auth-service';
 import { AuthUser } from '@/modules/auth/auth-types';
 import { useTranslation, LanguageToggle } from '@/modules/i18n/i18n-context';
@@ -200,9 +201,9 @@ export const AppShell: React.FC<AppShellProps> = ({ children }) => {
     <div className="min-h-screen md:h-screen md:overflow-hidden flex flex-col md:flex-row bg-paper-canvas text-ink-primary">
       {/* Mobile Top Header */}
       <div className="md:hidden flex items-center justify-between p-4 bg-paper-raised border-b border-border-rule sticky top-0 z-30 shadow-xs">
-        <Link href="/" className="flex items-center gap-2">
-          <span className="font-serif font-bold text-lg tracking-tight">RETZPOST</span>
-          <span className="text-[11px] font-mono text-brand-indigo uppercase px-1.5 py-0.5 bg-brand-indigo/10 rounded font-semibold">
+        <Link href="/" className="flex min-w-0 items-center gap-2">
+          <RetzPostWordmark className="w-28 min-w-0 sm:w-36" />
+          <span className="hidden shrink-0 text-[11px] font-mono text-brand-indigo uppercase px-1.5 py-0.5 bg-brand-indigo/10 rounded font-semibold sm:inline">
             Press
           </span>
         </Link>
@@ -236,11 +237,9 @@ export const AppShell: React.FC<AppShellProps> = ({ children }) => {
           {/* Masthead Brand */}
           <div className="p-4 border-b border-border-rule relative">
             <Link href="/" className="block">
-              <div className="flex items-baseline justify-between">
-                <span className="font-serif font-bold text-xl tracking-tight text-ink-primary">
-                  RETZPOST
-                </span>
-                <span className="text-[11px] font-mono text-brand-indigo font-bold tracking-wider px-1.5 py-0.5 bg-brand-indigo/10 rounded">
+              <div className="flex items-center justify-between gap-2">
+                <RetzPostWordmark className="w-32 min-w-0" />
+                <span className="shrink-0 text-[11px] font-mono text-brand-indigo font-bold tracking-wider px-1.5 py-0.5 bg-brand-indigo/10 rounded">
                   v2.2 Studio
                 </span>
               </div>
