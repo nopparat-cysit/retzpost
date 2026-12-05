@@ -3,6 +3,7 @@ import { prisma } from '@/lib/prisma';
 import { getPublishingUser } from '@/modules/publishing/session';
 import { refreshBatchStatus, runScheduledPublishCycle } from '@/modules/scheduler/dispatcher';
 import { z } from 'zod';
+import { isSimulatedPublication, presentPublishBatch } from '@/modules/publishing/publish-history';
 import { jsonWithBigInt } from '@/lib/json-with-bigint';
 import { resolveEmergencyDeleteAction } from '@/modules/publishing/platform-capabilities';
 
@@ -40,7 +41,7 @@ export async function GET(
       return NextResponse.json({ error: 'Publish batch not found' }, { status: 404 });
     }
 
-    return jsonWithBigInt({ batch });
+    return jsonWithBigInt({ batch: presentPublishBatch(batch) });
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : String(err);
     return NextResponse.json({ error: 'Failed to retrieve batch', message }, { status: 500 });
@@ -81,7 +82,7 @@ export async function DELETE(
 
     // 1. Identify jobs that have already been published
     const publishedJobs = batch.jobs.filter(
-      (job) => job.status === 'PUBLISHED' || batch.aggregateStatus === 'PUBLISHED'
+      (job) => job.status === 'PUBLISHED' && job.publication && !isSimulatedPublication(job.publication)
     );
 
     // 2. Resolve emergency delete actions for published jobs

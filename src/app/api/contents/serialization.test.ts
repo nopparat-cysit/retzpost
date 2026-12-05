@@ -2,12 +2,12 @@ import { NextRequest } from 'next/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { GET as listContents, POST as createContent } from './route';
 import { GET as getContent } from './[id]/route';
-import { POST as createBatch } from '../publish-batches/route';
+import { GET as listBatches, POST as createBatch } from '../publish-batches/route';
 
 const database = vi.hoisted(() => ({
   content: { create: vi.fn(), findMany: vi.fn(), findUnique: vi.fn(), findFirst: vi.fn() },
   platformAccount: { findMany: vi.fn() },
-  publishBatch: { findUnique: vi.fn(), findUniqueOrThrow: vi.fn(), create: vi.fn() },
+  publishBatch: { findMany: vi.fn(), findUnique: vi.fn(), findUniqueOrThrow: vi.fn(), create: vi.fn() },
   mediaAsset: { findFirst: vi.fn(), findMany: vi.fn() },
   $transaction: vi.fn(),
 }));
@@ -98,6 +98,46 @@ describe('publishing API JSON responses', () => {
       batch: { id: batchId, jobs: [{ publication: { viewsCount: 15 } }] },
       idempotentReplay: true,
     });
+  });
+
+  it('marks legacy simulation as unsent without removing a real publication from the same batch', async () => {
+    const legacy = {
+      status: 'PUBLISHED',
+      publication: {
+        remotePostId: 'instagram_post_1796444487148_f7p8w4',
+        remotePermalink: 'https://instagram.com/post/instagram_post_1796444487148_f7p8w4',
+      },
+    };
+    const legacyImmediate = {
+      status: 'PUBLISHED',
+      publication: {
+        remotePostId: '61c39be7-438d-4009-b8cb-4d40e18fb635',
+        remotePermalink: 'https://facebook.com/test-page/status/1796444487219',
+      },
+    };
+    const delivered = {
+      status: 'PUBLISHED',
+      publication: { remotePostId: '123_456', remotePermalink: 'https://www.facebook.com/123_456' },
+    };
+    const fakeBatch = { id: 'simulated', aggregateStatus: 'PUBLISHED', jobs: [legacy, legacyImmediate] };
+    const mixedBatch = { id: 'mixed', aggregateStatus: 'PUBLISHED', jobs: [legacy, delivered] };
+    database.publishBatch.findMany.mockResolvedValue([fakeBatch, mixedBatch]);
+    database.content.findMany.mockResolvedValue([{ id: contentId, publishBatches: [fakeBatch] }]);
+
+    const response = await listBatches(new NextRequest('http://localhost:3000/api/publish-batches'));
+    expect(response.status).toBe(200);
+    const { batches } = await response.json();
+    const unsent = { status: 'FAILED_FINAL', publication: null, lastErrorCode: 'LEGACY_SIMULATION' };
+    expect(batches[0]).toMatchObject({ aggregateStatus: 'FAILED', jobs: [unsent, unsent] });
+    expect(batches[1]).toMatchObject({ aggregateStatus: 'PARTIALLY_PUBLISHED', jobs: [unsent, delivered] });
+
+    const published = await listBatches(new NextRequest('http://localhost:3000/api/publish-batches?status=PUBLISHED'));
+    expect(await published.json()).toEqual({ batches: [] });
+
+    const contentList = await listContents(new NextRequest(`http://localhost:3000/api/contents?workspaceId=${workspaceId}`));
+    expect(await contentList.json()).toMatchObject({ contents: [{ publishBatches: [{
+      aggregateStatus: 'FAILED', jobs: [unsent, unsent],
+    }] }] });
   });
 
   it('saves an authenticated scheduled job with the validated photo key and original caption', async () => {

@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import crypto from 'crypto';
 import { prisma } from '@/lib/prisma';
+import { presentPublishBatch } from '@/modules/publishing/publish-history';
 import { jsonWithBigInt } from '@/lib/json-with-bigint';
 import { Prisma } from '@prisma/client';
 import { getPublishingUser } from '@/modules/publishing/session';
@@ -24,7 +25,9 @@ export async function GET(req: NextRequest) {
     };
 
     if (status && status !== 'ALL') {
-      whereClause.aggregateStatus = status;
+      whereClause.aggregateStatus = ['FAILED', 'PARTIALLY_PUBLISHED', 'IN_PROGRESS'].includes(status)
+        ? { in: [status, 'PUBLISHED', 'PARTIALLY_PUBLISHED'] }
+        : status;
     }
 
     const batches = await prisma.publishBatch.findMany({
@@ -50,7 +53,10 @@ export async function GET(req: NextRequest) {
       },
     });
 
-    return jsonWithBigInt({ batches });
+    const presented = batches.map(presentPublishBatch);
+    return jsonWithBigInt({ batches: status && status !== 'ALL'
+      ? presented.filter((batch) => batch.aggregateStatus === status)
+      : presented });
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : String(err);
     return NextResponse.json({ error: 'Failed to fetch publish batches', message }, { status: 500 });
@@ -87,7 +93,7 @@ export async function POST(req: NextRequest) {
 
     const lookup = { workspaceId_idempotencyKey: { workspaceId, idempotencyKey } };
     const existing = await prisma.publishBatch.findUnique({ where: lookup, include: batchDetails });
-    if (existing) return jsonWithBigInt({ batch: existing, idempotentReplay: true });
+    if (existing) return jsonWithBigInt({ batch: presentPublishBatch(existing), idempotentReplay: true });
 
     const isScheduled = mode === 'SCHEDULED';
     const scheduledDate = isScheduled && scheduledForUtc ? new Date(scheduledForUtc) : null;

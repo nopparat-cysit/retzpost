@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { prisma } from '@/lib/prisma';
 import { getPublishingUser } from '@/modules/publishing/session';
+import { presentPublishBatch } from '@/modules/publishing/publish-history';
 import { jsonWithBigInt } from '@/lib/json-with-bigint';
 
 export const dynamic = 'force-dynamic';
@@ -66,7 +67,9 @@ export async function GET(
       return NextResponse.json({ error: 'Content not found' }, { status: 404 });
     }
 
-    return jsonWithBigInt({ content });
+    return jsonWithBigInt({ content: {
+      ...content, publishBatches: content.publishBatches.map(presentPublishBatch),
+    } });
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : String(err);
     return NextResponse.json({ error: 'Failed to retrieve content', message }, { status: 500 });

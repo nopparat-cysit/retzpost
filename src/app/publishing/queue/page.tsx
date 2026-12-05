@@ -294,7 +294,9 @@ export default function PublishingQueuePage() {
                   liveUrl: batch.requestedByUserId ? job.publication?.remotePermalink : undefined,
                   legacySchedule: !batch.requestedByUserId,
                   errorCode: job.lastErrorCode || undefined,
-                  errorSafeMessage: job.lastErrorSafeMessage || undefined,
+                  errorSafeMessage: job.lastErrorCode === 'LEGACY_SIMULATION'
+                    ? t('queue.legacySchedule')
+                    : job.lastErrorSafeMessage || undefined,
                   submittedBy: 'Studio Member',
                 });
               }
@@ -306,7 +308,7 @@ export default function PublishingQueuePage() {
     } catch (err) {
       if (!signal?.aborted) console.error('Failed to fetch publish batches:', err);
     }
-  }, [activeWorkspaceId]);
+  }, [activeWorkspaceId, t]);
 
   useEffect(() => {
     const controller = new AbortController();

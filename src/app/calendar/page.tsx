@@ -628,6 +628,7 @@ export default function EditorialCalendarPage() {
           for (const batch of data.batches) {
             if (Array.isArray(batch.jobs)) {
               for (const job of batch.jobs) {
+                if (job.lastErrorCode === 'LEGACY_SIMULATION') continue;
                 const targetDate = job.scheduledForUtc ? new Date(job.scheduledForUtc) : new Date(job.createdAt);
                 if (!Number.isFinite(targetDate.getTime())) continue;
                 const { dateStr, timeStr } = formatUtcToWallTime(targetDate, BANGKOK_TIME_ZONE);

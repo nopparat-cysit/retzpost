@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { prisma } from '@/lib/prisma';
 import { getPublishingUser } from '@/modules/publishing/session';
+import { presentPublishBatch } from '@/modules/publishing/publish-history';
 import { jsonWithBigInt } from '@/lib/json-with-bigint';
 
 export const dynamic = 'force-dynamic';
@@ -65,7 +66,9 @@ export async function GET(req: NextRequest) {
       orderBy: { updatedAt: 'desc' },
     });
 
-    return jsonWithBigInt({ contents });
+    return jsonWithBigInt({ contents: contents.map((content) => ({
+      ...content, publishBatches: content.publishBatches.map(presentPublishBatch),
+    })) });
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : String(err);
     return NextResponse.json({ error: 'Failed to fetch contents', message }, { status: 500 });
