@@ -69,7 +69,7 @@ import {
   SocialPlatformIcon 
 } from '@/components/ui/social-icons';
 import { WorkspaceRole, hasPermission } from '@/modules/workspaces/team-roles';
-import { convertWallTimeToUtc, formatUtcToWallTime, validateFutureSchedule } from '@/modules/scheduler/timezone';
+import { BANGKOK_TIME_ZONE, convertWallTimeToUtc, nextBangkokSchedule, validateFutureSchedule } from '@/modules/scheduler/timezone';
 import { 
   isMockDataCleared, 
   subscribeToMockDataChange, 
@@ -78,7 +78,6 @@ import {
 } from '@/modules/data/mock-data-manager';
 
 type MediaTypeMode = 'PHOTOS' | 'VIDEO' | 'VIDEO_LANDSCAPE' | 'TEXT_ONLY';
-const SCHEDULING_TIME_ZONE = 'Asia/Bangkok';
 
 export interface ProjectWorkspace {
   id: string;
@@ -1185,11 +1184,8 @@ export default function CreatePostPage() {
   const [scheduleError, setScheduleError] = useState<'invalid' | 'past' | null>(null);
 
   const selectPublishMode = (mode: 'NOW' | 'SCHEDULED') => {
-    if (mode === 'SCHEDULED' && !scheduledDate) {
-      const fiveMinutes = 5 * 60_000;
-      const oneHourFromNow = Date.now() + 60 * 60_000;
-      const nextSlot = new Date(Math.ceil(oneHourFromNow / fiveMinutes) * fiveMinutes);
-      const { dateStr, timeStr } = formatUtcToWallTime(nextSlot, SCHEDULING_TIME_ZONE);
+    if (mode === 'SCHEDULED' && publishMode !== 'SCHEDULED') {
+      const { dateStr, timeStr } = nextBangkokSchedule();
       setScheduledDate(dateStr);
       setScheduledTime(timeStr);
     }
@@ -1382,7 +1378,7 @@ export default function CreatePostPage() {
         scheduledUtc = convertWallTimeToUtc({
           date: scheduledDate,
           time: scheduledTime,
-          ianaTimezone: SCHEDULING_TIME_ZONE,
+          ianaTimezone: BANGKOK_TIME_ZONE,
         });
       } catch {
         setScheduleError('invalid');

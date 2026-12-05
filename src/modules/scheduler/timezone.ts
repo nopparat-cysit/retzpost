@@ -10,6 +10,14 @@ export interface WallTimeInput {
   ianaTimezone: string; // e.g. "Asia/Bangkok", "America/New_York", "Europe/London"
 }
 
+export const BANGKOK_TIME_ZONE = 'Asia/Bangkok';
+
+export function nextBangkokSchedule(now: Date = new Date()) {
+  const interval = 5 * 60_000;
+  const nextSlot = new Date((Math.floor(now.getTime() / interval) + 1) * interval);
+  return formatUtcToWallTime(nextSlot, BANGKOK_TIME_ZONE);
+}
+
 export function convertWallTimeToUtc(input: WallTimeInput): Date {
   const { date, time, ianaTimezone } = input;
 

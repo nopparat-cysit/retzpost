@@ -40,9 +40,11 @@ import {
 } from 'lucide-react';
 import { Masthead } from '@/components/ui/masthead';
 import { useTranslation } from '@/modules/i18n/i18n-context';
+import { getCurrentUser, subscribeToAuthChange } from '@/modules/auth/auth-service';
+import { BANGKOK_TIME_ZONE, formatUtcToWallTime, nextBangkokSchedule } from '@/modules/scheduler/timezone';
 import { Sticker } from '@/components/ui/sticker';
 import { CustomDatePicker } from '@/components/ui/custom-date-picker';
-import { CustomTimePicker } from '@/components/ui/custom-time-picker';
+import { CustomTimePicker, formatTimeOutput, parseTimeString } from '@/components/ui/custom-time-picker';
 import { CustomDropdown } from '@/components/ui/custom-dropdown';
 import { SmartFilterBar } from '@/components/ui/smart-filter-bar';
 import { 
@@ -581,6 +583,21 @@ const SAMPLE_EVENTS: CalendarEventItem[] = [
   },
 ];
 
+function calendarDate(dateStr: string) {
+  return new Date(`${dateStr}T00:00:00Z`);
+}
+
+function shiftCalendarDay(dateStr: string, days: number) {
+  const date = calendarDate(dateStr);
+  date.setUTCDate(date.getUTCDate() + days);
+  return date.toISOString().slice(0, 10);
+}
+
+function calendarHour(timeStr: string) {
+  const [hours, minutes] = timeStr.split(':').map(Number);
+  return hours + minutes / 60;
+}
+
 export default function EditorialCalendarPage() {
   const { t, locale } = useTranslation();
   const [isMockCleared, setIsMockCleared] = useState<boolean>(true);
@@ -588,11 +605,22 @@ export default function EditorialCalendarPage() {
   const [viewMode, setViewMode] = useState<ViewMode>('MONTH');
   const [selectedWorkspace, setSelectedWorkspace] = useState<WorkspaceType>('ALL');
 
-  const activeWorkspaceId = 'dfec755f-256c-4182-813f-a69266c7b6f0';
+  const [activeWorkspaceId, setActiveWorkspaceIdForCalendar] = useState('');
 
-  const fetchBatches = async () => {
+  useEffect(() => {
+    const syncWorkspace = (user: ReturnType<typeof getCurrentUser>) => {
+      const id = user?.activeWorkspaceId;
+      setActiveWorkspaceIdForCalendar(id && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id)
+        ? id
+        : 'dfec755f-256c-4182-813f-a69266c7b6f0');
+    };
+    syncWorkspace(getCurrentUser());
+    return subscribeToAuthChange(syncWorkspace);
+  }, []);
+
+  const fetchBatches = async (signal: AbortSignal) => {
     try {
-      const res = await fetch(`/api/publish-batches?workspaceId=${activeWorkspaceId}`);
+      const res = await fetch(`/api/publish-batches?workspaceId=${activeWorkspaceId}`, { signal });
       if (res.ok) {
         const data = await res.json();
         if (Array.isArray(data.batches)) {
@@ -601,10 +629,10 @@ export default function EditorialCalendarPage() {
             if (Array.isArray(batch.jobs)) {
               for (const job of batch.jobs) {
                 const targetDate = job.scheduledForUtc ? new Date(job.scheduledForUtc) : new Date(job.createdAt);
-                const dateStr = targetDate.toISOString().slice(0, 10);
-                const dayOfMonth = targetDate.getDate();
-                const hour = targetDate.getHours() + targetDate.getMinutes() / 60;
-                const timeStr = targetDate.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+                if (!Number.isFinite(targetDate.getTime())) continue;
+                const { dateStr, timeStr } = formatUtcToWallTime(targetDate, BANGKOK_TIME_ZONE);
+                const dayOfMonth = Number(dateStr.slice(-2));
+                const hour = calendarHour(timeStr);
                 const status: CalendarEventItem['status'] = job.status === 'PUBLISHED' ? 'PUBLISHED' : 'SCHEDULED';
 
                 mappedEvents.push({
@@ -632,17 +660,21 @@ export default function EditorialCalendarPage() {
               }
             }
           }
-          setEvents(mappedEvents);
+          if (!signal.aborted) setEvents(mappedEvents);
         }
       }
     } catch (err) {
-      console.error('Failed to fetch calendar batches:', err);
+      if (!signal.aborted) console.error('Failed to fetch calendar batches:', err);
     }
   };
 
   useEffect(() => {
-    fetchBatches();
-  }, []);
+    if (!activeWorkspaceId) return;
+    const controller = new AbortController();
+    setEvents([]);
+    void fetchBatches(controller.signal);
+    return () => controller.abort();
+  }, [activeWorkspaceId]);
 
   // Global active workspace sync
   useEffect(() => {
@@ -666,7 +698,39 @@ export default function EditorialCalendarPage() {
   const [statusFilter, setStatusFilter] = useState<'ALL' | 'SCHEDULED' | 'PUBLISHED'>('ALL');
   const [searchQuery, setSearchQuery] = useState('');
   const [showAiPeakTimes, setShowAiPeakTimes] = useState(true);
-  const [currentMonthStr, setCurrentMonthStr] = useState('October 2026');
+  const [today, setToday] = useState('');
+  const [viewDate, setViewDate] = useState('');
+  const calendarLocale = locale === 'th' ? 'th-TH-u-ca-gregory' : 'en-US';
+  const formatCalendarDate = (dateStr: string, options: Intl.DateTimeFormatOptions) =>
+    new Intl.DateTimeFormat(calendarLocale, { ...options, timeZone: 'UTC' }).format(calendarDate(dateStr));
+  const shortDate = { month: 'short', day: 'numeric' } satisfies Intl.DateTimeFormatOptions;
+  const currentMonthStr = viewDate ? formatCalendarDate(viewDate, { month: 'long', year: 'numeric' }) : '';
+
+  useEffect(() => {
+    const refreshToday = () => {
+      const { dateStr } = formatUtcToWallTime(new Date(), BANGKOK_TIME_ZONE);
+      setToday(dateStr);
+      setViewDate((current) => current || dateStr);
+    };
+    refreshToday();
+    window.addEventListener('focus', refreshToday);
+    const timer = window.setInterval(refreshToday, 30_000);
+    return () => {
+      window.removeEventListener('focus', refreshToday);
+      window.clearInterval(timer);
+    };
+  }, []);
+
+  const navigateCalendar = (direction: number) => {
+    if (!viewDate) return;
+    if (viewMode === 'WEEK') {
+      setViewDate(shiftCalendarDay(viewDate, direction * 7));
+    } else {
+      const month = calendarDate(viewDate);
+      month.setUTCMonth(month.getUTCMonth() + direction, 1);
+      setViewDate(month.toISOString().slice(0, 10));
+    }
+  };
 
   // Collapsible Stats Toggle (Defaults to false so Calendar is HERO above the fold)
   const [showStatsOverview, setShowStatsOverview] = useState(false);
@@ -680,13 +744,15 @@ export default function EditorialCalendarPage() {
       }
     }, 150);
     return () => clearTimeout(timer);
-  }, []);
+  }, [viewDate, today]);
 
   const handleScrollToToday = () => {
+    const { dateStr } = formatUtcToWallTime(new Date(), BANGKOK_TIME_ZONE);
+    setToday(dateStr);
+    setViewDate(dateStr);
     if (todayRef.current) {
       todayRef.current.scrollIntoView({ behavior: 'smooth', block: 'center' });
     }
-    showToast(locale === 'en' ? 'Focused to today (Oct 24, 2026)' : 'โฟกัสไปยังวันนี้ (24 ต.ค. 2026)');
   };
   
   // Slide-Over Event Inspector State
@@ -696,10 +762,24 @@ export default function EditorialCalendarPage() {
   // Quick Schedule Modal State
   const [quickScheduleModal, setQuickScheduleModal] = useState<{
     isOpen: boolean;
-    day: number;
+    dateStr: string;
     timeStr: string;
     workspace: 'CAPITAL_ONE' | 'ACME_CREATOR' | 'RETZPOST' | 'COFFEE_CRAFT';
   } | null>(null);
+
+  const openQuickSchedule = (selectedDate?: string, selectedTime?: string) => {
+    const next = nextBangkokSchedule();
+    const dateStr = selectedDate && selectedDate > next.dateStr ? selectedDate : next.dateStr;
+    const timeStr = selectedTime && selectedDate === dateStr && (dateStr > next.dateStr || selectedTime > next.timeStr)
+      ? selectedTime
+      : next.timeStr;
+    setQuickScheduleModal({
+      isOpen: true,
+      dateStr,
+      timeStr,
+      workspace: selectedWorkspace === 'ALL' ? 'CAPITAL_ONE' : selectedWorkspace,
+    });
+  };
 
   // New post form state for Quick Scheduler
   const [quickTitle, setQuickTitle] = useState('');
@@ -717,7 +797,7 @@ export default function EditorialCalendarPage() {
   const [quickEditCaption, setQuickEditCaption] = useState('');
 
   // Day dispatches list modal state
-  const [dayModal, setDayModal] = useState<{ day: number; dateStr: string; events: CalendarEventItem[] } | null>(null);
+  const [dayModal, setDayModal] = useState<{ dateStr: string; events: CalendarEventItem[] } | null>(null);
 
   // Close modals on Escape key
   useEffect(() => {
@@ -754,9 +834,14 @@ export default function EditorialCalendarPage() {
     }, 3500);
   };
 
-  // Days calculation for October 2026
-  const daysInMonth = Array.from({ length: 31 }, (_, i) => i + 1);
-  const leadingBlanks = Array.from({ length: 3 }, (_, i) => i); // Mon, Tue, Wed blank before Thu Oct 1
+  const monthStart = viewDate ? calendarDate(`${viewDate.slice(0, 7)}-01`) : null;
+  const monthEnd = monthStart ? new Date(monthStart) : null;
+  if (monthEnd) monthEnd.setUTCMonth(monthEnd.getUTCMonth() + 1, 0);
+  const daysInMonth = Array.from({ length: monthEnd?.getUTCDate() ?? 0 }, (_, i) => i + 1);
+  const leadingBlanks = Array.from({ length: monthStart ? (monthStart.getUTCDay() + 6) % 7 : 0 }, (_, i) => i);
+  const weekStart = viewDate ? shiftCalendarDay(viewDate, -((calendarDate(viewDate).getUTCDay() + 6) % 7)) : '';
+  const weekDates = weekStart ? Array.from({ length: 7 }, (_, i) => shiftCalendarDay(weekStart, i)) : [];
+  const hourSlots = Array.from({ length: 12 }, (_, i) => i * 2);
 
   // Filtered Events
   const filteredEvents = useMemo(() => {
@@ -788,7 +873,8 @@ export default function EditorialCalendarPage() {
   const handleOpenEventInspector = (ev: CalendarEventItem) => {
     setSelectedEvent(ev);
     setRescheduleDate(ev.dateStr);
-    setRescheduleTime(ev.timeStr);
+    const { hour, minute, period } = parseTimeString(ev.timeStr);
+    setRescheduleTime(formatTimeOutput(hour, minute, period, true));
     setQuickEditTitle(ev.title);
     setQuickEditCaption(ev.caption);
     setIsQuickEditing(false);
@@ -809,6 +895,7 @@ export default function EditorialCalendarPage() {
           dateStr: rescheduleDate,
           dayOfMonth: day,
           timeStr: rescheduleTime,
+          hour: calendarHour(rescheduleTime),
         };
       }
       return item;
@@ -821,6 +908,7 @@ export default function EditorialCalendarPage() {
       dateStr: rescheduleDate,
       dayOfMonth: day,
       timeStr: rescheduleTime,
+      hour: calendarHour(rescheduleTime),
     });
     setIsQuickEditing(false);
     showToast(locale === 'en' ? `✓ Saved changes to "${finalTitle}".` : `✓ บันทึกการแก้ไขโพสต์ "${finalTitle}" เรียบร้อยแล้ว`);
@@ -837,6 +925,7 @@ export default function EditorialCalendarPage() {
           dateStr: rescheduleDate,
           dayOfMonth: day,
           timeStr: rescheduleTime,
+          hour: calendarHour(rescheduleTime),
         };
       }
       return item;
@@ -847,6 +936,7 @@ export default function EditorialCalendarPage() {
       dateStr: rescheduleDate,
       dayOfMonth: day,
       timeStr: rescheduleTime,
+      hour: calendarHour(rescheduleTime),
     });
     showToast(locale === 'en' ? `✓ Rescheduled dispatch to "${rescheduleDate} @ ${rescheduleTime}".` : `✓ เลื่อนกำหนดการเผยแพร่เป็น "${rescheduleDate} @ ${rescheduleTime}" เรียบร้อยแล้ว`);
   };
@@ -855,14 +945,19 @@ export default function EditorialCalendarPage() {
   const handleQuickScheduleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!quickScheduleModal || !quickTitle.trim()) return;
+    const now = formatUtcToWallTime(new Date(), BANGKOK_TIME_ZONE);
+    if (`${quickScheduleModal.dateStr}T${quickScheduleModal.timeStr}` <= `${now.dateStr}T${now.timeStr}`) {
+      showToast(t('create.scheduleInPast'));
+      return;
+    }
 
     const newId = `ev-new-${Date.now()}`;
     const newEvent: CalendarEventItem = {
       id: newId,
-      dayOfMonth: quickScheduleModal.day,
-      dateStr: `2026-10-${String(quickScheduleModal.day).padStart(2, '0')}`,
+      dayOfMonth: Number(quickScheduleModal.dateStr.slice(-2)),
+      dateStr: quickScheduleModal.dateStr,
       timeStr: quickScheduleModal.timeStr,
-      hour: 10.0,
+      hour: calendarHour(quickScheduleModal.timeStr),
       title: quickTitle,
       platform: quickPlatform,
       format: quickFormat,
@@ -931,7 +1026,7 @@ export default function EditorialCalendarPage() {
       {/* Masthead */}
       <Masthead
         folio={locale === 'th' ? 'สายพานงานเผยแพร่ & ตารางบรรณาธิการ' : 'EDITORIAL CADENCE & INTELLIGENT DISPATCH DESK'}
-        editionDate={locale === 'th' ? 'ปฏิทินงาน • เอเชีย/กรุงเทพฯ (UTC+7)' : 'OCTOBER 2026 • ASIA/BANGKOK (UTC+7)'}
+        editionDate={locale === 'th' ? 'ปฏิทินงาน • เอเชีย/กรุงเทพฯ (UTC+7)' : 'EDITORIAL CALENDAR • ASIA/BANGKOK (UTC+7)'}
         title={t('calendar.pageTitle')}
         subtitle={t('calendar.pageSubtitle')}
         actions={
@@ -944,14 +1039,7 @@ export default function EditorialCalendarPage() {
               <span>{locale === 'th' ? 'สร้างโพสต์ใหม่' : 'Studio Desk'}</span>
             </Link>
             <button
-              onClick={() => {
-                setQuickScheduleModal({
-                  isOpen: true,
-                  day: 24,
-                  timeStr: '09:00 AM',
-                  workspace: selectedWorkspace === 'ALL' ? 'CAPITAL_ONE' : selectedWorkspace,
-                });
-              }}
+              onClick={() => openQuickSchedule()}
               className="inline-flex items-center gap-2 px-3.5 py-2 bg-paper-raised border border-border-rule text-ink-primary text-xs font-semibold rounded-editorial hover:bg-paper-subtle transition-all shadow-xs cursor-pointer"
             >
               <Zap className="w-3.5 h-3.5 text-accent-terracotta" />
@@ -1137,9 +1225,9 @@ export default function EditorialCalendarPage() {
         <div className="flex flex-wrap items-center gap-3">
           <div className="flex items-center gap-1 border border-border-rule rounded-editorial bg-paper-canvas p-1 shadow-2xs">
             <button
-              onClick={() => showToast('← Previous Month Loaded')}
+              onClick={() => navigateCalendar(-1)}
               className="p-1 hover:bg-paper-subtle rounded text-ink-secondary hover:text-ink-primary transition-colors"
-              title="Previous Month"
+              title={viewMode === 'WEEK' ? 'Previous Week' : 'Previous Month'}
             >
               <ChevronLeft className="w-4 h-4" />
             </button>
@@ -1147,9 +1235,9 @@ export default function EditorialCalendarPage() {
               {currentMonthStr}
             </span>
             <button
-              onClick={() => showToast('Next Month Loaded →')}
+              onClick={() => navigateCalendar(1)}
               className="p-1 hover:bg-paper-subtle rounded text-ink-secondary hover:text-ink-primary transition-colors"
-              title="Next Month"
+              title={viewMode === 'WEEK' ? 'Next Week' : 'Next Month'}
             >
               <ChevronRight className="w-4 h-4" />
             </button>
@@ -1160,7 +1248,7 @@ export default function EditorialCalendarPage() {
             className="px-2.5 py-1.5 border border-brand-indigo/30 bg-brand-indigo/10 text-brand-indigo rounded-editorial font-mono text-[11px] font-bold hover:bg-brand-indigo hover:text-white transition-all shadow-2xs cursor-pointer flex items-center gap-1 active:scale-[0.98]"
             title={locale === 'en' ? 'Jump to today and view live dispatches' : 'คลิกเพื่อเลื่อนดูวันนี้และโพสต์สดทันที'}
           >
-            <span>{locale === 'en' ? 'Today (Oct 24)' : 'Today (24 ต.ค.)'}</span>
+            <span>{locale === 'en' ? 'Today' : 'วันนี้'}{today && ` (${formatCalendarDate(today, shortDate)})`}</span>
           </button>
 
           <div className="flex items-center gap-1.5 font-mono text-[11px] text-ink-secondary border-l border-border-rule pl-3">
@@ -1298,14 +1386,15 @@ export default function EditorialCalendarPage() {
             ))}
 
             {daysInMonth.map((day) => {
-              const dayEvents = filteredEvents.filter((e) => e.dayOfMonth === day);
-              const isToday = day === 24;
-              const hasPeakTime = showAiPeakTimes && (day === 24 || day === 25 || day === 27);
+              const dateStr = `${viewDate.slice(0, 7)}-${String(day).padStart(2, '0')}`;
+              const dayEvents = filteredEvents.filter((e) => e.dateStr === dateStr);
+              const isToday = dateStr === today;
+              const hasPeakTime = showAiPeakTimes && dayEvents.some((event) => event.isPeakHour);
               const hasEvents = dayEvents.length > 0;
 
               return (
                 <div
-                  key={`day-${day}`}
+                  key={dateStr}
                   ref={isToday ? todayRef : undefined}
                   className={`p-2 transition-all group relative flex flex-col justify-between ${
                     hasEvents || isToday ? 'min-h-[145px]' : 'min-h-[58px]'
@@ -1328,7 +1417,7 @@ export default function EditorialCalendarPage() {
                         </span>
                         {isToday && (
                           <span className="font-mono text-[9px] uppercase font-bold text-brand-indigo tracking-tight">
-                            TODAY
+                            {locale === 'en' ? 'Today' : 'วันนี้'}
                           </span>
                         )}
                         {hasPeakTime && (
@@ -1349,8 +1438,7 @@ export default function EditorialCalendarPage() {
                             onClick={(e) => {
                               e.stopPropagation();
                               setDayModal({
-                                day,
-                                dateStr: `2026-10-${String(day).padStart(2, '0')}`,
+                                dateStr,
                                 events: dayEvents,
                               });
                             }}
@@ -1361,15 +1449,10 @@ export default function EditorialCalendarPage() {
                           </button>
                         )}
                         <button
-                          onClick={() => {
-                            setQuickScheduleModal({
-                              isOpen: true,
-                              day,
-                              timeStr: '09:00 AM',
-                              workspace: selectedWorkspace === 'ALL' ? 'CAPITAL_ONE' : selectedWorkspace,
-                            });
-                          }}
-                          title={`Schedule post on Oct ${day}`}
+                          onClick={() => openQuickSchedule(dateStr)}
+                          title={locale === 'en'
+                            ? `Schedule a post for ${formatCalendarDate(dateStr, shortDate)}`
+                            : `ตั้งเวลาเผยแพร่วันที่ ${formatCalendarDate(dateStr, shortDate)}`}
                           className="opacity-0 group-hover:opacity-100 p-0.5 rounded bg-brand-indigo text-white hover:bg-brand-indigo-hover transition-opacity cursor-pointer"
                         >
                           <Plus className="w-3 h-3" />
@@ -1446,8 +1529,7 @@ export default function EditorialCalendarPage() {
                               onClick={(e) => {
                                 e.stopPropagation();
                                 setDayModal({
-                                  day,
-                                  dateStr: `2026-10-${String(day).padStart(2, '0')}`,
+                                  dateStr,
                                   events: dayEvents,
                                 });
                               }}
@@ -1474,7 +1556,9 @@ export default function EditorialCalendarPage() {
         <div className="bg-paper-raised border border-border-rule rounded-card overflow-hidden shadow-xs">
           <div className="p-3 bg-paper-subtle border-b border-border-rule flex items-center justify-between">
             <div className="flex items-center gap-2">
-              <span className="font-serif font-bold text-ink-primary">Week of October 19 – October 25, 2026</span>
+              <span className="font-serif font-bold text-ink-primary">
+                {weekStart && `${formatCalendarDate(weekStart, shortDate)} – ${formatCalendarDate(weekDates[6], { ...shortDate, year: 'numeric' })}`}
+              </span>
               <span className="px-2 py-0.5 rounded bg-brand-indigo/10 text-brand-indigo font-mono text-[10px] font-bold">
                 7 Days Timeline
               </span>
@@ -1488,43 +1572,35 @@ export default function EditorialCalendarPage() {
             {/* Time Slot column */}
             <div className="divide-y divide-border-rule font-mono text-[10px] text-ink-muted bg-paper-subtle/50 text-center">
               <div className="h-10 flex items-center justify-center font-bold text-ink-secondary">Time (UTC+7)</div>
-              {['08:00 AM', '10:00 AM', '12:00 PM', '14:00 PM', '16:00 PM', '18:00 PM', '20:00 PM'].map((t) => (
-                <div key={t} className="h-28 flex items-center justify-center p-1">
-                  <span>{t}</span>
+              {hourSlots.map((hour) => (
+                <div key={hour} className="h-28 flex items-center justify-center p-1">
+                  <span>{String(hour).padStart(2, '0')}:00</span>
                 </div>
               ))}
             </div>
 
-            {/* 7 Days: Mon 19 to Sun 25 */}
-            {[
-              { day: 19, name: 'Mon 19' },
-              { day: 20, name: 'Tue 20' },
-              { day: 21, name: 'Wed 21' },
-              { day: 22, name: 'Thu 22' },
-              { day: 23, name: 'Fri 23' },
-              { day: 24, name: 'Sat 24 (Today)', isToday: true },
-              { day: 25, name: 'Sun 25' },
-            ].map((col) => {
-              const dayEvents = filteredEvents.filter((e) => e.dayOfMonth === col.day);
+            {weekDates.map((dateStr) => {
+              const isToday = dateStr === today;
+              const dayEvents = filteredEvents.filter((e) => e.dateStr === dateStr);
 
               return (
-                <div key={col.day} className={`divide-y divide-border-rule ${col.isToday ? 'bg-brand-indigo/5' : ''}`}>
+                <div key={dateStr} ref={isToday ? todayRef : undefined} className={`divide-y divide-border-rule ${isToday ? 'bg-brand-indigo/5' : ''}`}>
                   {/* Column Header */}
                   <div
                     className={`h-10 px-2 flex items-center justify-between font-mono text-[11px] ${
-                      col.isToday ? 'bg-brand-indigo text-white font-bold' : 'bg-paper-subtle text-ink-primary'
+                      isToday ? 'bg-brand-indigo text-white font-bold' : 'bg-paper-subtle text-ink-primary'
                     }`}
                   >
-                    <span>{col.name}</span>
+                    <span>{formatCalendarDate(dateStr, { weekday: 'short', day: 'numeric' })}</span>
                     {dayEvents.length > 0 && (
-                      <span className={`px-1.5 py-0.2 rounded-full text-[9px] ${col.isToday ? 'bg-white text-brand-indigo' : 'bg-paper-raised text-ink-secondary border border-border-rule'}`}>
+                      <span className={`px-1.5 py-0.2 rounded-full text-[9px] ${isToday ? 'bg-white text-brand-indigo' : 'bg-paper-raised text-ink-secondary border border-border-rule'}`}>
                         {dayEvents.length}
                       </span>
                     )}
                   </div>
 
                   {/* Hourly buckets */}
-                  {[8, 10, 12, 14, 16, 18, 20].map((hourSlot) => {
+                  {hourSlots.map((hourSlot) => {
                     const slotEvents = dayEvents.filter((e) => e.hour >= hourSlot && e.hour < hourSlot + 2);
                     const isPeak = showAiPeakTimes && (hourSlot === 8 || hourSlot === 12 || hourSlot === 18);
 
@@ -1533,12 +1609,7 @@ export default function EditorialCalendarPage() {
                         key={hourSlot}
                         onClick={() => {
                           if (slotEvents.length === 0) {
-                            setQuickScheduleModal({
-                              isOpen: true,
-                              day: col.day,
-                              timeStr: `${String(hourSlot).padStart(2, '0')}:00 ${hourSlot < 12 ? 'AM' : 'PM'}`,
-                              workspace: selectedWorkspace === 'ALL' ? 'CAPITAL_ONE' : selectedWorkspace,
-                            });
+                            openQuickSchedule(dateStr, `${String(hourSlot).padStart(2, '0')}:00`);
                           }
                         }}
                         className={`h-28 p-1.5 transition-colors relative group/slot cursor-pointer flex flex-col gap-1 overflow-y-auto ${
@@ -1900,6 +1971,7 @@ export default function EditorialCalendarPage() {
                       onChange={(t) => setRescheduleTime(t)}
                       size="sm"
                       showPeakSlots={true}
+                      format24
                     />
                   </div>
                 </div>
@@ -2206,11 +2278,6 @@ export default function EditorialCalendarPage() {
                       onChange={(d) => setRescheduleDate(d)}
                       size="sm"
                       showPresets={true}
-                      markedDates={{
-                        '2026-10-24': { isPeak: true },
-                        '2026-10-25': { isPeak: true },
-                        '2026-10-31': { isPeak: true },
-                      }}
                     />
                   </div>
                   <div>
@@ -2220,6 +2287,7 @@ export default function EditorialCalendarPage() {
                       onChange={(t) => setRescheduleTime(t)}
                       size="sm"
                       showPeakSlots={true}
+                      format24
                     />
                   </div>
                 </div>
@@ -2290,7 +2358,7 @@ export default function EditorialCalendarPage() {
                 <div>
                   <div className="flex items-center gap-2">
                     <h3 className="font-serif font-bold text-lg text-ink-primary">
-                      October {dayModal.day}, 2026 Dispatches
+                      {formatCalendarDate(dayModal.dateStr, { ...shortDate, year: 'numeric' })}
                     </h3>
                     <span className="px-2 py-0.5 rounded-full bg-brand-indigo/10 text-brand-indigo font-mono text-[11px] font-bold">
                       {dayModal.events.length} Posts
@@ -2306,14 +2374,8 @@ export default function EditorialCalendarPage() {
                 <button
                   type="button"
                   onClick={() => {
-                    const dayToSchedule = dayModal.day;
                     setDayModal(null);
-                    setQuickScheduleModal({
-                      isOpen: true,
-                      day: dayToSchedule,
-                      timeStr: '09:00 AM',
-                      workspace: selectedWorkspace === 'ALL' ? 'CAPITAL_ONE' : selectedWorkspace,
-                    });
+                    openQuickSchedule(dayModal.dateStr);
                   }}
                   className="px-2.5 py-1.5 rounded-editorial bg-brand-indigo/10 hover:bg-brand-indigo/20 text-brand-indigo font-mono text-xs font-bold transition-colors flex items-center gap-1.5 cursor-pointer"
                 >
@@ -2476,7 +2538,7 @@ export default function EditorialCalendarPage() {
                     Quick Dispatch Scheduler
                   </h3>
                   <p className="text-[11px] font-mono text-ink-secondary">
-                    Scheduling for: October {quickScheduleModal.day}, 2026 @ {quickScheduleModal.timeStr}
+                    {formatCalendarDate(quickScheduleModal.dateStr, { ...shortDate, year: 'numeric' })} · {quickScheduleModal.timeStr}
                   </p>
                 </div>
               </div>
@@ -2604,6 +2666,7 @@ export default function EditorialCalendarPage() {
                   }
                   size="sm"
                   showPeakSlots={true}
+                  format24
                 />
               </div>
 

@@ -1,7 +1,15 @@
 import { describe, it, expect } from 'vitest';
-import { convertWallTimeToUtc, validateFutureSchedule, formatUtcToWallTime } from './timezone';
+import { convertWallTimeToUtc, validateFutureSchedule, formatUtcToWallTime, nextBangkokSchedule } from './timezone';
 
 describe('Timezone Scheduler Engine', () => {
+  it.each([
+    ['2026-12-05T03:01:00Z', '2026-12-05', '10:05'],
+    ['2026-12-05T03:05:00Z', '2026-12-05', '10:10'],
+    ['2026-12-05T16:59:59Z', '2026-12-06', '00:00'],
+  ])('starts after the current Bangkok time (%s)', (utc, dateStr, timeStr) => {
+    expect(nextBangkokSchedule(new Date(utc))).toMatchObject({ dateStr, timeStr });
+  });
+
   describe('convertWallTimeToUtc', () => {
     it('should correctly convert Asia/Bangkok (UTC+7) time to UTC', () => {
       // 2026-10-24 09:00 in Bangkok -> 02:00 UTC on the same day
