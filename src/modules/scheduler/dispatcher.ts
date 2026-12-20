@@ -1,3 +1,4 @@
+import { metaJobFilter } from '@/modules/publishing/meta-feed';
 import type { BatchAggregateStatus, Platform, Prisma } from '@prisma/client';
 import { prisma } from '@/lib/prisma';
 import { isMetaFeedPlatform, metaFeedPayload, publishMetaFeed } from '@/modules/publishing/meta-feed';
@@ -5,7 +6,7 @@ import { MetaPublishError } from '@/providers/meta/graph';
 
 const eligibleJob: Prisma.PublishJobWhereInput = {
   batch: { requestedByUserId: { not: null }, aggregateStatus: { not: 'CANCELLED' } },
-  frozenPayload: { path: ['kind'], equals: 'meta-photo-feed' },
+  ...metaJobFilter,
 };
 
 const connectionSelect = {
@@ -47,7 +48,7 @@ function failure(error: unknown, canRetry: boolean): Outcome {
       ? 'Meta did not confirm the result. Check the destination before publishing again.'
       : code === 'META_190' || code === 'META_10' || code === 'META_200' || code === 'META_CONNECTION_CONFIGURATION'
         ? 'Check publishing permissions or reconnect the Meta account.'
-        : 'The photo post could not be published. Check the image and the connected account.',
+        : 'The post could not be published. Check the media and the connected account.',
   };
 }
 
@@ -92,7 +93,7 @@ async function saveOutcome(
           actionKey: 'PUBLISH_DISPATCH',
           amount: -1,
           type: 'CONSUMPTION',
-          description: 'Published one Meta photo feed post',
+          description: 'Published one Meta post',
           balanceAfter: workspace.tokenBalance,
         },
       });
@@ -144,7 +145,7 @@ export async function runScheduledPublishCycle({ batchId }: { batchId?: string }
       const connection = account.connection;
       const payload = metaFeedPayload.safeParse(job.frozenPayload);
       if (
-        !payload.success || !isMetaFeedPlatform(job.platform) || job.targetFormat !== 'FEED_POST' ||
+        !payload.success || !isMetaFeedPlatform(job.platform) || job.targetFormat !== (payload.data.kind === 'meta-reel' ? 'VIDEO_REEL' : 'FEED_POST') ||
         account.workspaceId !== job.workspaceId || account.platform !== job.platform || !account.isActive ||
         connection.workspaceId !== job.workspaceId || connection.platform !== job.platform ||
         (connection.status !== 'ACTIVE' && connection.status !== 'EXPIRING')

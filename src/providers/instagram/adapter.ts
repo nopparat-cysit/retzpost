@@ -87,24 +87,11 @@ export class InstagramProvider {
     videoUrl: string,
     caption?: string
   ): Promise<InstagramPublishResult> {
-    const params = new URLSearchParams({
-      media_type: 'REELS',
-      video_url: videoUrl,
-      caption: caption || '',
-      access_token: accessToken,
+    const id = await this.createContainer(igUserId, accessToken, {
+      media_type: 'REELS', video_url: videoUrl, caption: caption ?? '',
     });
-
-    const res = await fetch(`${META_GRAPH_BASE}/${igUserId}/media?${params.toString()}`, {
-      method: 'POST',
-    });
-    const data = await res.json();
-
-    if (data.error) {
-      throw new Error(`IG Reel container creation failed: ${data.error.message}`);
-    }
-
-    await this.waitForContainerReady(data.id, accessToken);
-    return this.publishContainer(igUserId, accessToken, data.id);
+    await this.waitForContainerReady(id, accessToken);
+    return this.publishContainer(igUserId, accessToken, id);
   }
 
   private async publishContainer(
@@ -126,23 +113,13 @@ export class InstagramProvider {
   ): Promise<void> {
     const startTime = Date.now();
     while (Date.now() - startTime < maxWaitSec * 1000) {
-      const res = await fetch(
-        `${META_GRAPH_BASE}/${containerId}?fields=status_code&access_token=${accessToken}`
-      );
-      const data = await res.json();
-
-      if (data.status_code === 'FINISHED') {
-        return;
-      }
-      if (data.status_code === 'ERROR') {
-        throw new Error('Instagram media processing container encountered an error');
-      }
-
-      // Wait 3 seconds before next check
+      const data = await metaGraphRequest(`${containerId}?fields=status_code`, accessToken, statusResult);
+      if (data.status_code === 'FINISHED') return;
+      if (data.status_code !== 'IN_PROGRESS') throw new MetaPublishError('META_MEDIA_PROCESSING_FAILED');
       await new Promise((resolve) => setTimeout(resolve, 3000));
     }
 
-    throw new Error('Timeout waiting for Instagram media container to finish processing');
+    throw new MetaPublishError('META_MEDIA_PROCESSING_TIMEOUT');
   }
 }
 

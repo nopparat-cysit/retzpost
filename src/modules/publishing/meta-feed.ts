@@ -6,12 +6,26 @@ import { facebookProvider } from '@/providers/facebook/adapter';
 import { instagramProvider } from '@/providers/instagram/adapter';
 import { MetaPublishError } from '@/providers/meta/graph';
 
-export const metaFeedPayload = z.object({
+import { storageService } from '@/modules/media/storage';
+
+export const metaJobFilter = {
+  AND: [{ OR: ['meta-photo-feed', 'meta-reel'].map(equals => ({ frozenPayload: { path: ['kind'], equals } })) }],
+};
+
+const photoPayload = z.object({
   kind: z.literal('meta-photo-feed'),
   imageKeys: z.array(z.string().min(1)).min(1).max(10),
   message: z.string(),
   resolvedMetadata: z.object({ title: z.string() }),
 });
+
+export const metaFeedPayload = z.discriminatedUnion('kind', [
+  photoPayload,
+  photoPayload.omit({ imageKeys: true }).extend({
+    kind: z.literal('meta-reel'),
+    videoKey: z.string().min(1),
+  }),
+]);
 
 export function isMetaFeedPlatform(platform: Platform): platform is 'FACEBOOK' | 'INSTAGRAM' {
   return platform === 'FACEBOOK' || platform === 'INSTAGRAM';
@@ -31,6 +45,15 @@ export async function publishMetaFeed({ platform, destinationId, ciphertext, pay
     token = new TokenVaultService().decrypt(ciphertext);
   } catch {
     throw new MetaPublishError('META_CONNECTION_CONFIGURATION');
+  }
+  if (payload.kind === 'meta-reel') {
+    const url = await storageService.getPresignedDownloadUrl(payload.videoKey, 3600);
+    if (platform === 'FACEBOOK') {
+      const result = await facebookProvider.publishReel(destinationId, token, url, payload.message);
+      return { remotePostId: result.postId, remotePermalink: result.permalink };
+    }
+    const result = await instagramProvider.publishReel(destinationId, token, url, payload.message);
+    return { remotePostId: result.mediaId, remotePermalink: result.permalink ?? '' };
   }
   const urls: string[] = [];
   for (const key of payload.imageKeys) urls.push(await signMetaFeedPhoto(key, platform));

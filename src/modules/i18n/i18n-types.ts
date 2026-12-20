@@ -242,7 +242,9 @@ export interface CreateTranslations {
   scheduleLater: string;
   scheduleInvalid: string;
   scheduleInPast: string;
-  metaPhotoFeedOnly: string;
+  metaPlacements: string;
+  metaReelRequired: string;
+  videoNotReady: string;
   metaPhotoFilesRequired: string;
   publishing: string;
   publishSuccess: string;

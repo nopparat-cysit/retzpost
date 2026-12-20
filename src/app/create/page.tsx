@@ -783,7 +783,7 @@ export default function CreatePostPage() {
     return new Promise((resolve) => {
       const blobUrl = URL.createObjectURL(file);
       const video = document.createElement('video');
-      video.preload = 'metadata';
+      video.preload = 'auto';
       video.muted = true;
       video.playsInline = true;
       video.src = blobUrl;
@@ -920,6 +920,10 @@ export default function CreatePostPage() {
 
     try {
       const probed = await probeVideoMetadata(file);
+      if (mode === 'VIDEO' && (!['video/mp4', 'video/quicktime'].includes(file.type) ||
+          Math.abs(probed.width / probed.height - 9 / 16) > 0.01 || !probed.duration)) {
+        throw new Error(t('create.metaReelRequired'));
+      }
       const mimeType = file.type || 'video/mp4';
 
       const initRes = await fetch('/api/media/uploads', {
@@ -944,7 +948,7 @@ export default function CreatePostPage() {
         setUploadProgress(pct);
       });
 
-      await fetch(`/api/media/${assetId}/complete`, {
+      const completed = await fetch(`/api/media/${assetId}/complete`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -952,7 +956,8 @@ export default function CreatePostPage() {
           height: probed.height,
           durationSeconds: Math.round(probed.duration),
         }),
-      }).catch((e) => console.warn('Complete media warning:', e));
+      });
+      if (!completed.ok) throw new Error(t('create.videoNotReady'));
 
       setVideoAsset({
         id: assetId,
@@ -1352,12 +1357,13 @@ export default function CreatePostPage() {
       return [{ accountId, format, platform: account.platform }];
     });
 
+    const isReel = mediaMode === 'VIDEO';
     if (
-      mediaMode !== 'PHOTOS' || !targetPlacements.length ||
-      targetPlacements.some(({ format, platform }) => format !== 'feed' ||
+      (!isReel && mediaMode !== 'PHOTOS') || !targetPlacements.length ||
+      targetPlacements.some(({ format, platform }) => format !== (isReel ? 'reel' : 'feed') ||
         (platform !== 'FACEBOOK' && platform !== 'INSTAGRAM'))
     ) {
-      alert(t('create.metaPhotoFeedOnly'));
+      alert(t('create.metaPlacements'));
       return;
     }
 
@@ -1387,17 +1393,22 @@ export default function CreatePostPage() {
     }
 
     const photoAssetIds = images.map(({ id }) => id);
-    if (
+    if (isReel && (!videoAsset || !videoAsset.width || !videoAsset.height ||
+        Math.abs(videoAsset.width / videoAsset.height - 9 / 16) > 0.01)) {
+      alert(t('create.metaReelRequired'));
+      return;
+    }
+    if (!isReel && (
       !photoAssetIds.length || photoAssetIds.length > 10 ||
       photoAssetIds.some((id) => !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id))
-    ) {
+    )) {
       alert(t('create.metaPhotoFilesRequired'));
       return;
     }
 
     const draft = {
       workspaceId: targetWsId,
-      primaryAssetId: photoAssetIds[0],
+      primaryAssetId: isReel ? videoAsset?.id : photoAssetIds[0],
       workingTitle: workingTitle.trim(),
       sharedCaption: sharedCaption.trim() || undefined,
       sharedTags: sharedTags ? sharedTags.split(/[\s,]+/).filter(Boolean) : [],
@@ -1405,7 +1416,7 @@ export default function CreatePostPage() {
     const dispatch = {
       workspaceId: targetWsId,
       targetPlacements,
-      photoAssetIds,
+      ...(isReel ? { videoAssetId: videoAsset?.id } : { photoAssetIds }),
       mode: publishMode === 'NOW' ? 'PUBLISH_NOW' : 'SCHEDULED',
       scheduledForUtc,
     };
@@ -1754,6 +1765,11 @@ export default function CreatePostPage() {
         const [accId, format] = key.split('_') as [string, 'feed' | 'story' | 'reel'];
         const acc = workspaceChannels.find((a) => a.id === accId);
         if (acc) {
+          if (newMode === 'VIDEO' && ['FACEBOOK', 'INSTAGRAM'].includes(acc.platform) && acc.capabilities.reel.supported) {
+            next[accId + '_reel'] = true;
+            hasValid = true;
+            return;
+          }
           let isEligible = true;
           if (format === 'reel' && newMode !== 'VIDEO') isEligible = false;
           if (format === 'story' && (newMode === 'TEXT_ONLY' || newMode === 'VIDEO_LANDSCAPE')) isEligible = false;
@@ -1776,7 +1792,7 @@ export default function CreatePostPage() {
           const ytAcc = workspaceChannels.find((c) => c.platform === 'YOUTUBE');
           if (ytAcc) next[`${ytAcc.id}_feed`] = true;
         } else if (newMode === 'VIDEO') {
-          const firstReel = workspaceChannels.find((c) => c.capabilities.reel.supported);
+          const firstReel = workspaceChannels.find((c) => ['FACEBOOK', 'INSTAGRAM'].includes(c.platform) && c.capabilities.reel.supported);
           if (firstReel) next[`${firstReel.id}_reel`] = true;
         } else if (newMode === 'PHOTOS') {
           const firstFeed = workspaceChannels.find((c) => c.platform !== 'YOUTUBE' && c.capabilities.feed.supported);
@@ -1798,6 +1814,9 @@ export default function CreatePostPage() {
       return { eligible: false, reason: 'Platform API does not support this format' };
     }
 
+    if (mediaMode === 'VIDEO' && format !== 'reel' && ['FACEBOOK', 'INSTAGRAM'].includes(account.platform)) {
+      return { eligible: false, reason: t('create.metaPlacements') };
+    }
     if (format === 'reel') {
       if (mediaMode === 'VIDEO_LANDSCAPE') {
         return { eligible: false, reason: locale === 'en' ? 'Shorts/Reels require 9:16 vertical video (switch tab to Shorts/Reels)' : 'Shorts/Reels ต้องการวิดีโอแนวตั้ง 9:16 (สลับแท็บเป็น Shorts/Reels)' };
@@ -2779,7 +2798,7 @@ export default function CreatePostPage() {
           <input
             ref={shortsVideoInputRef}
             type="file"
-            accept="video/mp4,video/quicktime,video/webm"
+            accept="video/mp4,video/quicktime"
             className="hidden"
             onChange={(e) => {
               const file = e.target.files?.[0];
@@ -2850,7 +2869,7 @@ export default function CreatePostPage() {
                 }`}
               >
                 <Film className="w-3.5 h-3.5" />
-                <span>Shorts (9:16)</span>
+                <span>Reels / Shorts (9:16)</span>
               </button>
 
               <button
@@ -3026,7 +3045,7 @@ export default function CreatePostPage() {
                 >
                   <Film className="w-8 h-8 mx-auto text-brand-indigo/50 mb-2 group-hover:scale-110 transition-transform" />
                   <p className="text-xs font-semibold text-ink-primary">
-                    {locale === 'en' ? 'Click or drag video file (MP4/MOV/WebM) here' : 'คลิกหรือลากไฟล์วิดีโอ (MP4/MOV/WebM) มาวางที่นี่'}
+                    {t('create.metaReelRequired')}
                   </p>
                   <p className="text-[10px] font-mono text-ink-secondary mt-1">
                     {locale === 'en' ? 'Supports 9:16 vertical ratio (Reels/Shorts/TikTok) up to 2GB' : 'รองรับอัตราส่วน 9:16 (Reels/Shorts/TikTok) สูงสุด 2GB'}
@@ -3668,14 +3687,15 @@ export default function CreatePostPage() {
 
               {/* IG REELS */}
               {previewTab === 'REEL' && (
-                <div className="w-full max-w-[210px] mx-auto aspect-[9/16] bg-black rounded-[20px] p-2.5 text-white flex flex-col justify-between shadow-md relative overflow-hidden border border-border-rule">
+                <div className="w-full max-w-[210px] mx-auto aspect-[9/16] bg-black rounded-[20px] p-2.5 text-white flex flex-col justify-between shadow-md relative overflow-hidden border border-border-rule"
+                  style={videoAsset?.previewUrl ? { background: 'linear-gradient(#0007, transparent 40%, #000c), center / cover url("' + videoAsset.previewUrl + '")' } : undefined}>
                   {showSafeZone && <SafeZoneOverlay />}
                   <div className="flex items-center justify-between text-[9px]">
                     <span className="font-semibold text-white/90">Reels</span>
                     <Camera className="w-3 h-3 text-white/70" />
                   </div>
 
-                  {mediaMode === 'VIDEO' ? (
+                  {videoAsset?.previewUrl ? null : mediaMode === 'VIDEO' ? (
                     <div className="my-auto text-center">
                       <div className="w-10 h-10 mx-auto rounded-full bg-semantic-info/20 flex items-center justify-center mb-1.5 border border-semantic-info/40">
                         <Film className="w-5 h-5 text-semantic-info" />
@@ -3894,24 +3914,25 @@ export default function CreatePostPage() {
 
               {/* FB REELS */}
               {previewTab === 'REEL' && (
-                <div className="w-full max-w-[210px] mx-auto aspect-[9/16] bg-black rounded-[20px] p-2.5 text-white flex flex-col justify-between shadow-md relative overflow-hidden border border-border-rule">
+                <div className="w-full max-w-[210px] mx-auto aspect-[9/16] bg-black rounded-[20px] p-2.5 text-white flex flex-col justify-between shadow-md relative overflow-hidden border border-border-rule"
+                  style={videoAsset?.previewUrl ? { background: 'linear-gradient(#0007, transparent 40%, #000c), center / cover url("' + videoAsset.previewUrl + '")' } : undefined}>
                   {showSafeZone && <SafeZoneOverlay />}
                   <div className="flex items-center justify-between text-[9px]">
                     <span className="font-semibold text-white/90 flex items-center gap-1">
                       <FacebookLogo size={12} />
                       <span>Facebook Reels</span>
                     </span>
-                    <span className="text-[8px] font-mono text-white/60">00:30</span>
+                    <span className="text-[8px] font-mono text-white/60">{videoAsset?.duration}</span>
                   </div>
 
-                  <div className="my-auto text-center">
+                  {!videoAsset?.previewUrl && (<div className="my-auto text-center">
                     <div className="w-10 h-10 mx-auto rounded-full bg-[#1877F2]/20 flex items-center justify-center mb-1.5 border border-[#1877F2]/40">
                       <Film className="w-5 h-5 text-[#1877F2]" />
                     </div>
                     <span className="text-[9px] font-mono text-white/80 bg-black/50 px-1.5 py-0.2 rounded">
                       Facebook 9:16 Video
                     </span>
-                  </div>
+                  </div>)}
 
                   <div className="flex items-end justify-between">
                     <div className="space-y-1 max-w-[125px]">

@@ -1,3 +1,4 @@
+import { metaJobFilter } from '@/modules/publishing/meta-feed';
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { getPublishingUser } from '@/modules/publishing/session';
@@ -165,7 +166,7 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
       where: {
         id: job.id, status: 'FAILED_RETRYABLE', attemptCount: { lt: job.maxAttempts },
         batch: { requestedByUserId: { not: null }, aggregateStatus: { not: 'CANCELLED' } },
-        frozenPayload: { path: ['kind'], equals: 'meta-photo-feed' },
+        ...metaJobFilter,
       },
       data: { status: 'QUEUED', lastErrorCode: null, lastErrorSafeMessage: null },
     });

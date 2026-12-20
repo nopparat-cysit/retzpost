@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
+import { scanLinks } from '@/modules/security/link-scanner';
 import crypto from 'crypto';
 import { prisma } from '@/lib/prisma';
 import { presentPublishBatch } from '@/modules/publishing/publish-history';
@@ -71,9 +72,13 @@ const createBatchSchema = z.object({
   requestedTimezone: z.string().default('Asia/Bangkok'),
   requestedLocalWallTime: z.string().optional(),
   scheduledForUtc: z.string().datetime().nullish(),
-  targetPlacements: z.array(z.object({ accountId: z.string().uuid(), format: z.literal('feed') })).min(1).max(6),
-  photoAssetIds: z.array(z.string().uuid()).min(1).max(10),
-});
+  targetPlacements: z.array(z.object({ accountId: z.string().uuid(), format: z.enum(['feed', 'reel']) })).min(1).max(6),
+  photoAssetIds: z.array(z.string().uuid()).max(10).default([]),
+  videoAssetId: z.string().uuid().optional(),
+}).refine(({ videoAssetId, photoAssetIds, targetPlacements }) =>
+  (videoAssetId ? photoAssetIds.length === 0 : photoAssetIds.length > 0) &&
+  targetPlacements.every(p => p.format === (videoAssetId ? 'reel' : 'feed'))
+);
 
 const batchDetails = {
   jobs: { include: { platformAccount: true, publication: true } },
@@ -83,10 +88,10 @@ export async function POST(req: NextRequest) {
   try {
     const parsed = createBatchSchema.safeParse(await req.json().catch(() => null));
     if (!parsed.success) {
-      return NextResponse.json({ error: 'Select Facebook or Instagram Feed and 1 to 10 uploaded photos.' }, { status: 400 });
+      return NextResponse.json({ error: 'Choose Feed with photos or Reels with one video.' }, { status: 400 });
     }
     const { workspaceId, contentId, idempotencyKey, mode, requestedTimezone, requestedLocalWallTime, scheduledForUtc,
-      targetPlacements, photoAssetIds } = parsed.data;
+      targetPlacements, photoAssetIds, videoAssetId } = parsed.data;
 
     const user = await getPublishingUser(req, workspaceId);
     if (!user) return NextResponse.json({ error: 'Publishing permission required.' }, { status: 403 });
@@ -102,7 +107,7 @@ export async function POST(req: NextRequest) {
     }
 
     const targetAccountIds = Array.from(new Set(targetPlacements.map(({ accountId }) => accountId)));
-    const [content, accounts, photos] = await Promise.all([
+    const [content, accounts, assets] = await Promise.all([
       prisma.content.findFirst({
         where: { id: contentId, workspaceId },
         select: { workingTitle: true, sharedCaption: true, sharedTags: true },
@@ -115,16 +120,23 @@ export async function POST(req: NextRequest) {
         select: { id: true, platform: true },
       }),
       prisma.mediaAsset.findMany({
-        where: { id: { in: photoAssetIds }, workspaceId, mimeType: { startsWith: 'image/' }, status: 'READY' },
-        select: { id: true, storageKey: true, mimeType: true, sizeBytes: true },
+        where: { id: { in: videoAssetId ? [videoAssetId] : photoAssetIds }, workspaceId, mimeType: { startsWith: videoAssetId ? 'video/' : 'image/' }, status: 'READY' },
+        select: { id: true, storageKey: true, mimeType: true, sizeBytes: true, width: true, height: true, durationSec: true },
       }),
     ]);
     if (!content) return NextResponse.json({ error: 'Content not found.' }, { status: 404 });
     if (accounts.length !== targetAccountIds.length || accounts.some(({ platform }) => !isMetaFeedPlatform(platform))) {
-      return NextResponse.json({ error: 'Choose active Facebook or Instagram Feed destinations.' }, { status: 400 });
+      return NextResponse.json({ error: 'Choose active Facebook or Instagram destinations.' }, { status: 400 });
     }
     const hasInstagram = accounts.some(({ platform }) => platform === 'INSTAGRAM');
-    const photosById = new Map(photos.map((photo) => [photo.id, photo]));
+    const video = videoAssetId ? assets[0] : undefined;
+    if (videoAssetId && (!video || !video.storageKey.startsWith(`workspaces/${workspaceId}/assets/${videoAssetId}/`) ||
+      !['video/mp4', 'video/quicktime'].includes(video.mimeType) ||
+      !video.width || !video.height || Math.abs(video.width / video.height - 9 / 16) > 0.01 ||
+      !(Number(video.durationSec) > 0) || video.sizeBytes <= BigInt(0))) {
+      return NextResponse.json({ error: 'Select a ready 9:16 MP4 or MOV video.' }, { status: 400 });
+    }
+    const photosById = new Map(assets.map((photo) => [photo.id, photo]));
     const imageKeys: string[] = [];
     for (const assetId of photoAssetIds) {
       const photo = photosById.get(assetId);
@@ -152,9 +164,11 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'Instagram captions can have up to 2,200 characters.' }, { status: 400 });
     }
 
+    if (video && !(await scanLinks(message)).isSafe) {
+      return NextResponse.json({ error: 'Check the links in the Reel caption.' }, { status: 400 });
+    }
     const frozenPayload = metaFeedPayload.parse({
-      kind: 'meta-photo-feed',
-      imageKeys,
+      ...(video ? { kind: 'meta-reel', videoKey: video.storageKey } : { kind: 'meta-photo-feed', imageKeys }),
       message,
       resolvedMetadata: { title: content.workingTitle },
     });
@@ -175,7 +189,7 @@ export async function POST(req: NextRequest) {
             contentId,
             platformAccountId: account.id,
             platform: account.platform,
-            targetFormat: 'FEED_POST',
+            targetFormat: video ? 'VIDEO_REEL' : 'FEED_POST',
             frozenPayload,
             scheduledForUtc: scheduledDate,
             status: isScheduled ? 'SCHEDULED' : 'QUEUED',

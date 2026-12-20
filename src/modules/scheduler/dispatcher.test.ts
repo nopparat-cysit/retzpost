@@ -64,12 +64,57 @@ describe('scheduled Meta photo publishing', () => {
     await runScheduledPublishCycle();
     const query = database.publishJob.findMany.mock.calls[0][0];
     expect(query.where.batch.requestedByUserId).toEqual({ not: null });
-    expect(query.where.frozenPayload).toEqual({ path: ['kind'], equals: 'meta-photo-feed' });
+    expect(query.where.AND[0].OR).toEqual(['meta-photo-feed', 'meta-reel'].map(equals => ({
+      frozenPayload: { path: ['kind'], equals },
+    })));
     expect(query.where.OR[0].OR[1]).toEqual({
       status: 'SCHEDULED', scheduledForUtc: { lte: expect.any(Date) },
     });
     expect(fetchGraph).not.toHaveBeenCalled();
     expect(database.platformPublication.create).not.toHaveBeenCalled();
+  });
+
+  function setupReel(platform: 'FACEBOOK' | 'INSTAGRAM') {
+    const job = { ...photoJob(platform), targetFormat: 'VIDEO_REEL',
+      frozenPayload: { kind: 'meta-reel', videoKey: 'source.mp4', message: caption, resolvedMetadata: { title: 'Test' } } };
+    database.publishJob.findMany.mockResolvedValueOnce([job]).mockResolvedValueOnce([{ status: 'PUBLISHED' }]);
+  }
+
+  it('uploads a hosted Facebook Reel and waits for the publication phase', async () => {
+    setupReel('FACEBOOK');
+    for (const data of [{ video_id: '555' }, { success: true }, { success: true },
+      { status: { video_status: 'ready', publishing_phase: { status: 'complete' } } }]) {
+      fetchGraph.mockResolvedValueOnce(Response.json(data));
+    }
+    expect(await runScheduledPublishCycle()).toMatchObject({ published: 1 });
+    expect(fetchGraph.mock.calls[1][1]?.headers).toMatchObject({ file_url: 'https://storage.test/source.mp4' });
+    expect((fetchGraph.mock.calls[2][1]?.body as URLSearchParams).get('description')).toBe(caption);
+    expect(database.platformPublication.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({ remotePostId: '555', remotePermalink: 'https://www.facebook.com/reel/555' }),
+    });
+  });
+
+  it('does not record or bill an unconfirmed Facebook Reel', async () => {
+    setupReel('FACEBOOK');
+    for (const data of [{ video_id: '555' }, { success: true }, { success: true }, { error: { code: 10 } }]) {
+      fetchGraph.mockResolvedValueOnce(Response.json(data));
+    }
+    expect(await runScheduledPublishCycle()).toMatchObject({ needsReview: 1 });
+    expect(database.platformPublication.create).not.toHaveBeenCalled();
+    expect(database.tokenTransaction.create).not.toHaveBeenCalled();
+  });
+
+  it('publishes a processed IG Reel with the signed video and original caption', async () => {
+    setupReel('INSTAGRAM');
+    for (const data of [{ id: '22' }, { status_code: 'FINISHED' }, { id: '33' }, { permalink: 'https://www.instagram.com/reel/abc/' }]) {
+      fetchGraph.mockResolvedValueOnce(Response.json(data));
+    }
+    expect(await runScheduledPublishCycle()).toMatchObject({ published: 1 });
+    const body = fetchGraph.mock.calls[0][1]?.body as URLSearchParams;
+    expect(body.get('media_type')).toBe('REELS');
+    expect(body.get('video_url')).toBe('https://storage.test/source.mp4');
+    expect(body.get('caption')).toBe(caption);
+    expect((fetchGraph.mock.calls[2][1]?.body as URLSearchParams).get('creation_id')).toBe('22');
   });
 
   it('sends the photo and line breaks to Facebook and records its post ID', async () => {

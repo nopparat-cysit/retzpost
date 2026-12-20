@@ -140,6 +140,27 @@ describe('publishing API JSON responses', () => {
     }] }] });
   });
 
+  it('schedules a vertical Reel but rejects mixed placements and landscape video', async () => {
+    const storageKey = 'workspaces/' + workspaceId + '/assets/' + assetId + '/source.mp4';
+    database.publishBatch.findUnique.mockResolvedValue(null);
+    database.publishBatch.findUniqueOrThrow.mockResolvedValue({ id: 'batch', jobs: [{ status: 'SCHEDULED' }] });
+    database.publishBatch.create.mockResolvedValue({ id: 'batch' });
+    database.content.findFirst.mockResolvedValue({ workingTitle: 'Clip' });
+    database.platformAccount.findMany.mockResolvedValue([{ id: accountId, platform: 'INSTAGRAM' }]);
+    const video = { ...asset, mimeType: 'video/mp4', storageKey, width: 1080, height: 1920, durationSec: 15 };
+    database.mediaAsset.findMany.mockResolvedValueOnce([{ ...video, width: 1920, height: 1080 }]).mockResolvedValue([video]);
+    const body = { workspaceId, contentId, targetPlacements: [{ accountId, format: 'reel' }],
+      videoAssetId: assetId, mode: 'SCHEDULED', scheduledForUtc: new Date(Date.now() + 600_000).toISOString() };
+    expect((await createBatch(post('/api/publish-batches', { ...body, photoAssetIds: [assetId] }))).status).toBe(400);
+    expect((await createBatch(post('/api/publish-batches', body))).status).toBe(400);
+    expect((await createBatch(post('/api/publish-batches', body))).status).toBe(201);
+    expect(database.publishBatch.create).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ jobs: { create: [expect.objectContaining({
+        targetFormat: 'VIDEO_REEL', frozenPayload: expect.objectContaining({ kind: 'meta-reel', videoKey: storageKey }),
+      })] } }),
+    }));
+  });
+
   it('saves an authenticated scheduled job with the validated photo key and original caption', async () => {
     const batchId = '8c22c32f-c660-4512-83e8-19bcfa0ab44e';
     const storageKey = `workspaces/${workspaceId}/assets/${assetId}/source.png`;
